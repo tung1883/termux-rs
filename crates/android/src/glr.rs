@@ -4,6 +4,7 @@
 use crate::egl::*;
 use glow::HasContext;
 use std::ffi::CString;
+use termux_render::images::{has_below_text, ImageQuad};
 use termux_render::{Atlas, FontSet, Instance, InstanceBuffer, Palette};
 
 const VS: &str = r#"#version 300 es
@@ -50,21 +51,24 @@ flat in uint v_flags;
 uniform sampler2D u_tex;
 uniform vec2 u_cell;
 uniform vec4 u_cursor;
+uniform vec4 u_trans; // rgb = default background, a = 1 when default-background cells must be transparent
 out vec4 o;
 void main(){
+  bool clear = u_trans.a > 0.5 && v_bg.rgb == u_trans.rgb;
   vec3 c = v_bg.rgb;
+  float cover = clear ? 0.0 : 1.0;
   ivec2 g = ivec2(floor(v_local)) - v_off;
   if (v_glyph.z != 0u && g.x >= 0 && g.y >= 0 && g.x < int(v_glyph.z) && g.y < int(v_glyph.w)) {
     float a = texelFetch(u_tex, ivec2(v_glyph.xy) + g, 0).r;
-    c = mix(c, v_fg.rgb, a);
+    if (clear) { c = v_fg.rgb; cover = max(cover, a); } else { c = mix(c, v_fg.rgb, a); }
   }
   float y = v_local.y;
-  if ((v_flags & 1u) != 0u && y >= u_cell.y - 2.0 && y < u_cell.y - 1.0) c = v_fg.rgb;
-  if ((v_flags & 8u) != 0u && ((y >= u_cell.y - 2.0 && y < u_cell.y - 1.0) || (y >= u_cell.y - 4.0 && y < u_cell.y - 3.0))) c = v_fg.rgb;
-  if ((v_flags & 2u) != 0u && y >= floor(u_cell.y * 0.5) && y < floor(u_cell.y * 0.5) + 1.0) c = v_fg.rgb;
-  if ((v_flags & 64u) != 0u && y >= u_cell.y - floor(u_cell.y * 0.25)) c = u_cursor.rgb;
-  if ((v_flags & 128u) != 0u && v_local.x < floor(u_cell.x * 0.25)) c = u_cursor.rgb;
-  o = vec4(c, 1.0);
+  if ((v_flags & 1u) != 0u && y >= u_cell.y - 2.0 && y < u_cell.y - 1.0) { c = v_fg.rgb; cover = 1.0; }
+  if ((v_flags & 8u) != 0u && ((y >= u_cell.y - 2.0 && y < u_cell.y - 1.0) || (y >= u_cell.y - 4.0 && y < u_cell.y - 3.0))) { c = v_fg.rgb; cover = 1.0; }
+  if ((v_flags & 2u) != 0u && y >= floor(u_cell.y * 0.5) && y < floor(u_cell.y * 0.5) + 1.0) { c = v_fg.rgb; cover = 1.0; }
+  if ((v_flags & 64u) != 0u && y >= u_cell.y - floor(u_cell.y * 0.25)) { c = u_cursor.rgb; cover = 1.0; }
+  if ((v_flags & 128u) != 0u && v_local.x < floor(u_cell.x * 0.25)) { c = u_cursor.rgb; cover = 1.0; }
+  o = vec4(c, cover);
 }"#;
 
 const RING: usize = 3;
@@ -76,6 +80,7 @@ struct Uniforms {
     flip: Option<glow::UniformLocation>,
     cursor: Option<glow::UniformLocation>,
     tex: Option<glow::UniformLocation>,
+    trans: Option<glow::UniformLocation>,
 }
 
 pub struct GlRenderer {
@@ -98,6 +103,7 @@ pub struct GlRenderer {
     pub stage_ns: [u64; 5],
     direct: Option<crate::direct::Direct>,
     direct_fbos: Vec<glow::Framebuffer>,
+    images: Option<crate::gimg::ImageGl>,
 }
 
 fn mono_ns() -> u64 {
@@ -251,6 +257,7 @@ impl GlRenderer {
                 flip: gl.get_uniform_location(prog, "u_flip"),
                 cursor: gl.get_uniform_location(prog, "u_cursor"),
                 tex: gl.get_uniform_location(prog, "u_tex"),
+                trans: gl.get_uniform_location(prog, "u_trans"),
             };
             gl.active_texture(glow::TEXTURE0);
             gl.uniform_1_i32(uni.tex.as_ref(), 0);
@@ -272,6 +279,7 @@ impl GlRenderer {
                 stage_ns: [0; 5],
                 direct: None,
                 direct_fbos: Vec::new(),
+                images: None,
             };
             if let Some((w, h)) = direct {
                 let gl = &r.gl;
@@ -299,11 +307,21 @@ impl GlRenderer {
                 r.gl.bind_texture(glow::TEXTURE_2D, Some(r.tex));
                 r.atlas_gen = u32::MAX;
             }
+            r.images = match crate::gimg::ImageGl::new(&r.gl) {
+                Ok(i) => Some(i),
+                Err(e) => {
+                    eprintln!("image pass unavailable: {e}");
+                    None
+                }
+            };
+            // the image pass bound its own state; restore the cell pass's
+            r.gl.use_program(Some(r.prog));
+            r.gl.bind_texture(glow::TEXTURE_2D, Some(r.tex));
             Ok(r)
         }
     }
 
-    pub fn draw(&mut self, ib: &InstanceBuffer, atlas: &Atlas, fonts: &FontSet, pal: &Palette, w: i32, h: i32) {
+    pub fn draw(&mut self, ib: &InstanceBuffer, atlas: &Atlas, fonts: &FontSet, pal: &Palette, quads: &[ImageQuad], w: i32, h: i32) {
         use std::mem::size_of;
         // Trust the real EGL surface size over what Java reported (they can differ right after a resize).
         let (mut ew, mut eh) = (0, 0);
@@ -350,8 +368,38 @@ impl GlRenderer {
             gl.uniform_1_f32(self.uni.flip.as_ref(), if direct_idx.is_some() { -1.0 } else { 1.0 });
             let cc = pal.cursor;
             gl.uniform_4_f32(self.uni.cursor.as_ref(), (cc & 0xFF) as f32 / 255.0, ((cc >> 8) & 0xFF) as f32 / 255.0, ((cc >> 16) & 0xFF) as f32 / 255.0, 1.0);
+            let flip = if direct_idx.is_some() { -1.0 } else { 1.0 };
+            let below = has_below_text(quads);
+            let bgc = [(bg & 0xFF) as f32 / 255.0, ((bg >> 8) & 0xFF) as f32 / 255.0, ((bg >> 16) & 0xFF) as f32 / 255.0];
+            if let (Some(img), false) = (self.images.as_mut(), quads.is_empty()) {
+                if below {
+                    img.draw(gl, quads, true, w as f32, h as f32, flip);
+                    // the image pass switched program/texture: restore the cell pass
+                    gl.use_program(Some(self.prog));
+                    gl.bind_vertex_array(Some(self.vaos[self.ring]));
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
+                }
+            }
+            gl.uniform_4_f32(self.uni.trans.as_ref(), bgc[0], bgc[1], bgc[2], if below { 1.0 } else { 0.0 });
+            if below {
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            }
             let t3 = mono_ns();
             gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, ib.instances.len() as i32);
+            if below {
+                gl.disable(glow::BLEND);
+            }
+            if let (Some(img), false) = (self.images.as_mut(), quads.is_empty()) {
+                img.draw(gl, quads, false, w as f32, h as f32, flip);
+                gl.use_program(Some(self.prog));
+                gl.bind_vertex_array(Some(self.vaos[self.ring]));
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
+            }
+            if let Some(img) = self.images.as_mut() {
+                img.end_frame(gl);
+            }
             let t4 = mono_ns();
             self.stage_ns = [t1 - t0, t2 - t1, t3 - t2, t4 - t3, 0];
             self.swap_start_ns = mono_ns();
@@ -393,6 +441,9 @@ impl Drop for GlRenderer {
             eglMakeCurrent(self.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             eglDestroySurface(self.dpy, self.surf);
             eglDestroyContext(self.dpy, self.ctx);
+            if let Some(mut i) = self.images.take() {
+                i.destroy(&self.gl);
+            }
             let _ = (self.prog, self.tex, &self.vbos);
             extern "C" {
                 fn ANativeWindow_release(w: *mut std::ffi::c_void);

@@ -4,6 +4,7 @@
 mod direct;
 mod egl;
 mod glr;
+mod gimg;
 mod termux_jni;
 mod tune;
 
@@ -170,11 +171,11 @@ pub extern "system" fn Java_com_termuxrs_app_Native_key(_env: JNIEnv, _c: JClass
         }
         app.ctrl = false;
         app.alt = false;
-        let app_cursor = {
+        let (app_cursor, kitty) = {
             let t = app.session.shared.term.lock().unwrap();
-            t.screen.modes & termux_core::screen::mode::APP_CURSOR != 0
+            (t.screen.modes & termux_core::screen::mode::APP_CURSOR != 0, t.screen.kitty_keyboard_flags())
         };
-        send(app, &encode_key(key, Mods(m), KeyModes { app_cursor, app_keypad: false }));
+        send(app, &encode_key(key, Mods(m), KeyModes { app_cursor, app_keypad: false, kitty }));
     }
 }
 
@@ -282,7 +283,8 @@ fn render_thread(rx: mpsc::Receiver<Cmd>, session: Arc<Session>, wake: Arc<Wake>
         if session.snapshot(&mut st) || force_full {
             let mut cx = RenderCtx { fonts: &fonts, atlas: &mut atlas, palette: &palette, cursor_blink_on: true };
             ib.update(&st, &mut cx);
-            r.draw(&ib, &atlas, &fonts, &palette, surf_w, surf_h);
+            let quads = termux_render::images::image_quads(&st.placements, fonts.cell_wf, fonts.cell_h as f32, fonts.origin_y);
+            r.draw(&ib, &atlas, &fonts, &palette, &quads, surf_w, surf_h);
         }
     }
 }
