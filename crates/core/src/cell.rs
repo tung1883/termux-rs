@@ -1,5 +1,34 @@
 //! 8-byte cell, interned styles, character width.
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// FxHash-style multiplicative hasher: style/grapheme keys are tiny and trusted, SipHash was ~40% of SGR-heavy parsing.
+#[derive(Default, Clone, Copy)]
+pub struct FastHasher(u64);
+const K: u64 = 0x517c_c1b7_2722_0a95;
+impl Hasher for FastHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) { self.write_u64(i as u64) }
+    #[inline]
+    fn write_u16(&mut self, i: u16) { self.write_u64(i as u64) }
+    #[inline]
+    fn write_u32(&mut self, i: u32) { self.write_u64(i as u64) }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(K);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) { self.write_u64(i as u64) }
+    #[inline]
+    fn finish(&self) -> u64 { self.0 }
+}
+pub type FastBuild = BuildHasherDefault<FastHasher>;
 
 pub const GRAPHEME_BIT: u32 = 0x8000_0000;
 
@@ -72,11 +101,11 @@ pub struct Style {
 /// Interned style table. Id 0 is always the default style.
 pub struct StyleTable {
     styles: Vec<Style>,
-    map: HashMap<Style, u16>,
+    map: HashMap<Style, u16, FastBuild>,
 }
 impl Default for StyleTable {
     fn default() -> Self {
-        let mut t = StyleTable { styles: vec![Style::default()], map: HashMap::new() };
+        let mut t = StyleTable { styles: vec![Style::default()], map: HashMap::default() };
         t.map.insert(Style::default(), 0);
         t
     }
@@ -135,25 +164,39 @@ impl GraphemeTable {
 }
 
 /// Approximate East-Asian width: 0 (combining/zero-width), 1, or 2.
+/// Large contiguous runs of Emoji_Presentation=Yes characters (always two columns). The gaps between them hold
+/// text-presentation symbols that are one column, so those fall through to the full tables.
+#[inline]
+fn is_emoji_presentation_block(u: u32) -> bool {
+    (0x1F300..=0x1F320).contains(&u)
+        || (0x1F337..=0x1F37C).contains(&u)
+        || (0x1F37E..=0x1F393).contains(&u)
+        || (0x1F3A0..=0x1F3CA).contains(&u)
+        || (0x1F3F8..=0x1F43E).contains(&u)
+        || (0x1F442..=0x1F4FC).contains(&u)
+        || (0x1F4FF..=0x1F53D).contains(&u)
+        || (0x1F5FB..=0x1F64F).contains(&u)
+}
+
 pub fn char_width(c: char) -> u8 {
     let u = c as u32;
     if u < 0x300 {
         return 1;
     }
-    match u {
-        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x0610..=0x061A | 0x064B..=0x065F
-        | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF
-        | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2064 | 0x20D0..=0x20FF
-        | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0xE0100..=0xE01EF | 0xFEFF => 0,
-        0x1100..=0x115F | 0x231A..=0x231B | 0x23E9..=0x23EC | 0x25FD..=0x25FE | 0x2614..=0x2615
-        | 0x2648..=0x2653 | 0x267F | 0x2693 | 0x26A1 | 0x26AA..=0x26AB | 0x26BD..=0x26BE
-        | 0x26C4..=0x26C5 | 0x26CE | 0x26D4 | 0x26EA | 0x26F2..=0x26F3 | 0x26F5 | 0x26FA | 0x26FD
-        | 0x2705 | 0x270A..=0x270B | 0x2728 | 0x274C | 0x274E | 0x2753..=0x2755 | 0x2757
-        | 0x2795..=0x2797 | 0x27B0 | 0x27BF | 0x2B1B..=0x2B1C | 0x2B50 | 0x2B55
-        | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0xA4CF | 0xA960..=0xA97F
-        | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE6F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6
-        | 0x1F300..=0x1F64F | 0x1F680..=0x1F6FF | 0x1F900..=0x1F9FF | 0x1FA70..=0x1FAFF
-        | 0x20000..=0x3FFFD => 2,
-        _ => 1,
+    // hot ranges first, ordered so the common text (CJK, Hangul, emoji) resolves in one or two compares:
+    // ideographs and Hangul syllables are wide without exception; the emoji blocks mix wide emoji with
+    // text-presentation symbols, so only their large all-wide runs short-circuit
+    if u < 0xA000 {
+        if u >= 0x4E00 {
+            return 2;
+        }
+    } else if u >= 0x1F1E6 {
+        if u <= 0x1F1FF || (u >= 0x1F300 && u <= 0x1F64F && is_emoji_presentation_block(u)) {
+            return 2;
+        }
+    } else if (0xAC00..=0xD7A3).contains(&u) {
+        return 2;
     }
+    // everything else from the Unicode tables (Mn/Me/Cf and Hangul V/T jamo are 0, East Asian Wide/Fullwidth and emoji are 2)
+    unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) as u8
 }

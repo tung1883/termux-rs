@@ -2,6 +2,24 @@
 //! Full-screen scroll = advance the ring head and clear one row (O(cols)).
 use crate::cell::Cell;
 
+/// How many scrolls ahead to pull the recycled row into cache.
+const PREFETCH_ROWS: usize = 16;
+
+/// Hint that the cache line at `p` will be written soon (no-op on other targets).
+#[inline(always)]
+fn prefetch_write(p: *const Cell) {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("prfm pstl1keep, [{0}]", in(reg) p, options(nostack, preserves_flags));
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::x86_64::_mm_prefetch(p as *const i8, core::arch::x86_64::_MM_HINT_T0);
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let _ = p;
+}
+
 pub struct Grid {
     cols: usize,
     cap: usize,        // ring capacity in rows
@@ -80,9 +98,23 @@ impl Grid {
         } else {
             self.head = if self.head + 1 == self.cap { 0 } else { self.head + 1 };
         }
-        let r = self.screen_rows - 1;
-        self.clear_row(r, blank);
-        self.set_wrapped(r, false);
+        // bottom screen row is the newest logical line: one ring lookup for both the fill and the wrap flag
+        let p = self.phys(self.len - 1);
+        let cols = self.cols;
+        self.cells[p * cols..(p + 1) * cols].fill(blank);
+        self.wrapped[p] = false;
+        // Once the ring is full each scroll recycles the oldest row, whose cache lines were last touched
+        // `cap` rows ago and are long evicted. Pull in a row we will recycle a few scrolls from now so the
+        // fill above does not stall on memory. (A load stands in for a prefetch: no stable intrinsic.)
+        if self.len == self.cap {
+            let ahead = (p + PREFETCH_ROWS) % self.cap;
+            let base = ahead * cols;
+            let mut c = 0;
+            while c < cols {
+                prefetch_write(unsafe { self.cells.as_ptr().add(base + c) });
+                c += 8;
+            }
+        }
     }
 
     pub fn clear_row(&mut self, r: usize, blank: Cell) {

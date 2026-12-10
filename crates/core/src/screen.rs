@@ -1,7 +1,12 @@
 //! Terminal screen state machine: consumes parser events, mutates the grid.
 use crate::cell::*;
 use crate::grid::Grid;
+use crate::image::{ImageStore, Placement};
 use crate::parser::{Params, Parser, Perform};
+
+#[path = "graphics.rs"]
+mod graphics;
+pub use graphics::PlacementView;
 
 pub mod mode {
     pub const APP_CURSOR: u32 = 1 << 0;
@@ -21,6 +26,11 @@ pub mod mode {
     pub const INSERT: u32 = 1 << 14;
     pub const LNM: u32 = 1 << 15;
     pub const CURSOR_BLINK: u32 = 1 << 16;
+    /// DEC private mode 40: honour DECCOLM (80/132 column switching)
+    pub const ALLOW_COLM: u32 = 1 << 17;
+    /// DEC private mode 2027: grapheme clustering (ZWJ sequences, flags, skin tones, Indic conjuncts) instead of
+    /// per-code-point cells. Off by default like xterm/libghostty-vt; applications opt in (and may query with DECRQM).
+    pub const GRAPHEME_CLUSTER: u32 = 1 << 18;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,6 +61,7 @@ pub struct Screen {
     saved_for_alt: Option<Saved>,
     pen: Style,
     pen_id: u16,
+    pen_cache: [Option<(Style, u16, u16)>; PEN_CACHE],
     blank_id: u16,
     top: usize,
     bottom: usize,
@@ -70,6 +81,28 @@ pub struct Screen {
     charsets: [u8; 2],
     gl: u8,
     last_char: Option<char>,
+    /// previous printed char was a ZWJ appended to a cell: the next emoji joins that cluster instead of taking a cell
+    join_pending: bool,
+    /// kitty keyboard protocol flag stacks, one per screen (primary, alternate); the top is the active flags
+    kitty_kb: [Vec<u8>; 2],
+    // ---- graphics (kitty protocol + sixel), see graphics.rs ----
+    images: ImageStore,
+    /// placements per screen (primary, alternate)
+    placements: [Vec<Placement>; 2],
+    /// images created by sixel: freed as soon as no placement references them
+    transient_images: Vec<u32>,
+    /// rows scrolled off the top of each screen so far; absolute line of screen row r = scrolled + r
+    scrolled: [i64; 2],
+    cell_px: (u32, u32),
+    kitty_pending: Option<graphics::Pending>,
+    sixel: Option<graphics::SixelAcc>,
+    graphics_gen: u64,
+    placement_seq: u64,
+    allow_file_transfer: bool,
+    /// DECCOLM asked for this many columns (80 or 132); the host decides whether to honour it (`take_resize_request`)
+    resize_request: Option<(usize, usize)>,
+    /// resize the grid ourselves on DECCOLM (headless hosts, tests); the Termux window is host-sized, so off by default
+    pub deccolm_resize: bool,
     /// rows scrolled into history since last `take_scroll_counter` (Termux auto-scroll semantics)
     scroll_counter: usize,
     /// authoritative 259-entry ARGB palette: 256 indexed + fg(256) + bg(257) + cursor(258)
@@ -82,6 +115,80 @@ pub struct Screen {
     /// set by OSC colour changes so the Java side can refresh its own copy; cleared by `take_colors_changed`
     colors_changed: bool,
 }
+
+/// Characters that can join the previous cluster although they are not zero-width: regional indicators, skin-tone
+/// modifiers and the Indic / South-East Asian blocks with spacing marks and conjunct consonants. Everything else
+/// is a cluster boundary, so the common path never runs Unicode segmentation. Dispatches on the high bits so CJK
+/// and Latin text cost one compare.
+#[inline(always)]
+fn cluster_trigger(u: u32) -> bool {
+    let hi = (u >> 8) as usize;
+    if hi >= 0x200 {
+        return false;
+    }
+    match TRIGGER_BLOCKS[hi] {
+        0 => false,
+        1 => true,
+        2 => u <= 0x1F1FF && u >= 0x1F1E6,
+        4 => is_prepend(u),
+        _ => u >= 0x1F3FB,
+    }
+}
+
+/// Per 256-code-point block: 0 never, 1 always, 2 regional indicators only, 3 skin-tone modifiers only.
+static TRIGGER_BLOCKS: [u8; 0x200] = {
+    let mut t = [0u8; 0x200];
+    let mut i = 0x09;
+    while i <= 0x1F {
+        t[i] = 1;
+        i += 1;
+    }
+    i = 0xA8;
+    while i <= 0xAF {
+        t[i] = 1;
+        i += 1;
+    }
+    i = 0x110;
+    while i <= 0x11F {
+        t[i] = 1;
+        i += 1;
+    }
+    t[0x1F1] = 2;
+    t[0x1F3] = 3;
+    t[0x06] = 4;
+    t[0x07] = 4;
+    t[0x08] = 4;
+    t
+};
+
+/// Hangul leading consonants (GCB=L): a following syllable or vowel joins them (UAX #29 rule GB6).
+fn is_hangul_leading(u: u32) -> bool {
+    matches!(u, 0x1100..=0x115F | 0xA960..=0xA97C)
+}
+
+/// Grapheme_Cluster_Break=Prepend: joins to whatever follows it (UAX #29 rule GB9b).
+fn is_prepend(u: u32) -> bool {
+    matches!(u, 0x600..=0x605 | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2 | 0xD4E | 0x110BD | 0x110CD | 0x111C2..=0x111C3 | 0x1193F | 0x11941 | 0x11A3A | 0x11A84..=0x11A89 | 0x11D46 | 0x11F02)
+}
+
+/// Width (bits 0-1) and cluster-trigger flag (bit 2) of a non-ASCII character in one dispatch: the common text
+/// (Latin, CJK ideographs, Hangul syllables) is decided by one or two compares, everything else by the tables.
+#[inline(always)]
+fn classify(u: u32, c: char) -> u32 {
+    if u < 0x300 {
+        return 1;
+    }
+    if u < 0xA000 {
+        if u >= 0x4E00 {
+            return 2;
+        }
+    } else if (0xAC00..=0xD7A3).contains(&u) {
+        return 2;
+    }
+    char_width(c) as u32 | if cluster_trigger(u) { 4 } else { 0 }
+}
+
+const PEN_CACHE: usize = 1024;
 
 pub const PALETTE_FG: usize = 256;
 pub const PALETTE_BG: usize = 257;
@@ -184,6 +291,21 @@ impl Screen {
             charsets: [b'B', b'B'],
             gl: 0,
             last_char: None,
+            join_pending: false,
+            pen_cache: [None; PEN_CACHE],
+            kitty_kb: [Vec::new(), Vec::new()],
+            images: ImageStore::default(),
+            placements: [Vec::new(), Vec::new()],
+            transient_images: Vec::new(),
+            scrolled: [0, 0],
+            cell_px: (10, 20),
+            kitty_pending: None,
+            sixel: None,
+            graphics_gen: 0,
+            placement_seq: 0,
+            allow_file_transfer: false,
+            resize_request: None,
+            deccolm_resize: false,
             scroll_counter: 0,
             palette: default_palette(),
             default_palette: default_palette(),
@@ -214,6 +336,57 @@ impl Screen {
     pub fn row(&self, r: usize) -> &[Cell] {
         self.gr().row(r)
     }
+    /// Active kitty keyboard protocol flags (0 = legacy encoding): 1 disambiguate, 2 event types,
+    /// 4 alternate keys, 8 all keys as escape codes, 16 associated text.
+    pub fn kitty_keyboard_flags(&self) -> u8 {
+        self.kitty_kb[self.use_alt as usize].last().copied().unwrap_or(0)
+    }
+
+    fn kitty_keyboard(&mut self, inter: &[u8], p: &Params) {
+        const MAX_DEPTH: usize = 32;
+        let idx = self.use_alt as usize;
+        let flags = (p.raw(0) & 0x1F) as u8;
+        match inter {
+            [b'?'] => {
+                let f = self.kitty_keyboard_flags();
+                self.respond(&format!("\x1b[?{f}u"));
+            }
+            [b'>'] => {
+                let st = &mut self.kitty_kb[idx];
+                if st.len() >= MAX_DEPTH {
+                    st.remove(0); // spec: evict the oldest entry when the stack is full
+                }
+                st.push(flags);
+            }
+            [b'<'] => {
+                let n = p.get(0, 1) as usize;
+                let st = &mut self.kitty_kb[idx];
+                let keep = st.len().saturating_sub(n);
+                st.truncate(keep);
+            }
+            [b'='] => {
+                let mode = p.get(1, 1);
+                let st = &mut self.kitty_kb[idx];
+                if st.is_empty() {
+                    st.push(0);
+                }
+                let top = st.last_mut().unwrap();
+                match mode {
+                    1 => *top = flags,
+                    2 => *top |= flags,
+                    3 => *top &= !flags,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A pending DECCOLM request (columns, rows), if the host has not applied it.
+    pub fn take_resize_request(&mut self) -> Option<(usize, usize)> {
+        self.resize_request.take()
+    }
+
     pub fn scrollback_len(&self) -> usize {
         self.gr().scrollback_len()
     }
@@ -402,9 +575,23 @@ impl Screen {
 
     // ---- pen / blank -------------------------------------------------------------------------
     fn update_pen(&mut self) {
-        self.pen_id = self.styles.intern(self.pen);
-        let b = Style { bg: self.pen.bg, ..Style::default() };
-        self.blank_id = self.styles.intern(b);
+        // small direct-mapped cache in front of the style table: SGR streams flip between a handful of pens
+        let h = (self.pen.fg.0 ^ self.pen.bg.0.rotate_left(9) ^ (self.pen.attrs as u32) << 3 ^ self.pen.ul.0.rotate_left(17) ^ self.pen.link.rotate_left(5)) as usize;
+        let slot = (h ^ h >> 7) & (PEN_CACHE - 1);
+        if let Some((pen, id, blank)) = &self.pen_cache[slot] {
+            if *pen == self.pen {
+                self.pen_id = *id;
+                self.blank_id = *blank;
+                return;
+            }
+        }
+        self.update_pen_slow();
+        self.pen_cache[slot] = Some((self.pen, self.pen_id, self.blank_id));
+    }
+    fn update_pen_slow(&mut self) {
+        // default pen / default background are by far the most common: skip the table lookup
+        self.pen_id = if self.pen == Style::default() { 0 } else { self.styles.intern(self.pen) };
+        self.blank_id = if self.pen.bg == Color::DEFAULT { 0 } else { self.styles.intern(Style { bg: self.pen.bg, ..Style::default() }) };
     }
     fn blank(&self) -> Cell {
         Cell { content: 0, style: self.blank_id, flags: 0 }
@@ -412,6 +599,7 @@ impl Screen {
 
     // ---- cursor ------------------------------------------------------------------------------
     fn move_to(&mut self, row: usize, col: usize) {
+        self.join_pending = false;
         self.cur.row = row.min(self.rows - 1);
         self.cur.col = col.min(self.cols - 1);
         self.cur.pending_wrap = false;
@@ -432,6 +620,10 @@ impl Screen {
             }
             if !self.use_alt {
                 self.scroll_counter += n;
+            }
+            self.scrolled[self.use_alt as usize] += n as i64;
+            if self.has_placements() {
+                self.prune_placements();
             }
         } else {
             self.g().move_rows(top + n, top, h - n);
@@ -492,6 +684,7 @@ impl Screen {
     }
 
     fn print_ascii(&mut self, mut b: &[u8]) {
+        self.join_pending = false;
         while !b.is_empty() {
             if self.cur.pending_wrap {
                 self.wrap_line();
@@ -499,9 +692,27 @@ impl Screen {
             let (row, col) = (self.cur.row, self.cur.col);
             let n = b.len().min(self.cols - col);
             let style = self.pen_id;
-            self.fix_wide_at(row, col);
-            self.fix_wide_at(row, col + n - 1);
+            let needs_fix = {
+                let r = self.g().row_mut(row);
+                (r[col].flags | r[col + n - 1].flags) != 0
+            };
+            if needs_fix {
+                self.fix_wide_at(row, col);
+                self.fix_wide_at(row, col + n - 1);
+            }
             let cells = &mut self.g().row_mut(row)[col..col + n];
+            #[cfg(target_endian = "little")]
+            {
+                // Cell { content: u32, style: u16, flags: u16 } is 8 bytes: one widening u64 store per byte,
+                // which the compiler vectorises (u8 -> u64 lanes) where the struct form it did not.
+                let hi = (style as u64) << 32;
+                let dst = cells.as_mut_ptr() as *mut u64;
+                for (i, &x) in b[..n].iter().enumerate() {
+                    // SAFETY: cells has n elements of 8 bytes; Cell has align 4, so use unaligned stores.
+                    unsafe { dst.add(i).write_unaligned(x as u64 | hi) };
+                }
+            }
+            #[cfg(not(target_endian = "little"))]
             for (c, &x) in cells.iter_mut().zip(b) {
                 *c = Cell { content: x as u32, style, flags: 0 };
             }
@@ -517,6 +728,216 @@ impl Screen {
         }
     }
 
+    /// Text run with the default charset and no insert mode: write straight into the row slice,
+    /// hoisting the row lookup, style, blank and cursor bookkeeping out of the per-char loop.
+    /// Anything unusual (combining marks, a wide char that does not fit) goes through `print_char`.
+    fn print_run(&mut self, s: &str) {
+        let n = self.print_run_bytes(s.as_bytes());
+        debug_assert_eq!(n, s.len());
+    }
+
+    /// Strict UTF-8 decode of one char at `b[0..]`; None for invalid or truncated input.
+    #[inline(always)]
+    fn decode_utf8(b: &[u8]) -> Option<(char, usize)> {
+        // fast path: with 4 bytes available, load them once and validate with mask/compare on the code point
+        // (no per-byte bounds checks, no byte-range tables)
+        if let Some(&[b0, b1, b2, b3]) = b.first_chunk::<4>() {
+            if b0 < 0x80 {
+                return Some((b0 as char, 1));
+            }
+            let (c1, c2, c3) = (b1 as u32, b2 as u32, b3 as u32);
+            if b0 < 0xE0 {
+                if b0 < 0xC2 || c1 & 0xC0 != 0x80 {
+                    return None;
+                }
+                let cp = ((b0 as u32 & 0x1F) << 6) | (c1 & 0x3F);
+                // SAFETY: 0x80..=0x7FF is a valid scalar value
+                return Some((unsafe { char::from_u32_unchecked(cp) }, 2));
+            }
+            if b0 < 0xF0 {
+                if c1 & 0xC0 != 0x80 || c2 & 0xC0 != 0x80 {
+                    return None;
+                }
+                let cp = ((b0 as u32 & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F);
+                if cp < 0x800 || (0xD800..=0xDFFF).contains(&cp) {
+                    return None; // overlong or surrogate
+                }
+                // SAFETY: checked above
+                return Some((unsafe { char::from_u32_unchecked(cp) }, 3));
+            }
+            if b0 < 0xF5 {
+                if c1 & 0xC0 != 0x80 || c2 & 0xC0 != 0x80 || c3 & 0xC0 != 0x80 {
+                    return None;
+                }
+                let cp = ((b0 as u32 & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F);
+                if !(0x10000..=0x10FFFF).contains(&cp) {
+                    return None;
+                }
+                // SAFETY: checked above
+                return Some((unsafe { char::from_u32_unchecked(cp) }, 4));
+            }
+            return None;
+        }
+        Self::decode_utf8_slow(b)
+    }
+
+    #[inline(never)]
+    fn decode_utf8_slow(b: &[u8]) -> Option<(char, usize)> {
+        let b0 = *b.first()?;
+        if b0 < 0x80 {
+            return Some((b0 as char, 1));
+        }
+        let cont = |i: usize, lo: u8, hi: u8| -> Option<u32> {
+            let x = *b.get(i)?;
+            if x >= lo && x <= hi { Some((x & 0x3F) as u32) } else { None }
+        };
+        let (cp, len) = match b0 {
+            0xC2..=0xDF => (((b0 & 0x1F) as u32) << 6 | cont(1, 0x80, 0xBF)?, 2),
+            0xE0..=0xEF => {
+                let (lo, hi) = match b0 {
+                    0xE0 => (0xA0, 0xBF),
+                    0xED => (0x80, 0x9F),
+                    _ => (0x80, 0xBF),
+                };
+                (((b0 & 0x0F) as u32) << 12 | cont(1, lo, hi)? << 6 | cont(2, 0x80, 0xBF)?, 3)
+            }
+            0xF0..=0xF4 => {
+                let (lo, hi) = match b0 {
+                    0xF0 => (0x90, 0xBF),
+                    0xF4 => (0x80, 0x8F),
+                    _ => (0x80, 0xBF),
+                };
+                (((b0 & 0x07) as u32) << 18 | cont(1, lo, hi)? << 12 | cont(2, 0x80, 0xBF)? << 6 | cont(3, 0x80, 0xBF)?, 4)
+            }
+            _ => return None,
+        };
+        // SAFETY: the ranges above exclude surrogates, overlongs and > U+10FFFF.
+        Some((unsafe { char::from_u32_unchecked(cp) }, len))
+    }
+
+    /// Print the longest valid UTF-8 prefix of `b`; returns bytes consumed.
+    fn print_run_bytes(&mut self, b: &[u8]) -> usize {
+        if self.has(mode::INSERT) || self.charsets[self.gl as usize] != b'B' {
+            let mut i = 0;
+            while let Some((c, l)) = Self::decode_utf8(&b[i..]) {
+                self.print_char(c);
+                i += l;
+            }
+            return i;
+        }
+        let mut done = 0usize;
+        let mut rest = b;
+        while !rest.is_empty() {
+            if self.cur.pending_wrap {
+                // a zero-width char or cluster extender must join the cell at the margin, not wrap first
+                match Self::decode_utf8(rest) {
+                    Some((c, l)) if char_width(c) == 0 || self.join_pending || cluster_trigger(c as u32) => {
+                        self.print_char(c);
+                        done += l;
+                        rest = &rest[l..];
+                        continue;
+                    }
+                    Some(_) => self.wrap_line(),
+                    None => break,
+                }
+            }
+            let (row, mut col) = (self.cur.row, self.cur.col);
+            let cols = self.cols;
+            let (style, blank, jp) = (self.pen_id, self.blank(), self.join_pending);
+            let cells = self.g().row_mut(row);
+            let (mut consumed, mut last, mut slow, mut bad) = (0usize, 0u32, false, false);
+            let mut i = 0usize;
+            // a pending join sends the very first character through the full path; after that nothing in this
+            // segment can be pending (a slow character ends the segment)
+            if jp {
+                slow = true;
+            }
+            while i < rest.len() && !slow {
+                let b0 = rest[i];
+                let (u, clen, w);
+                if b0 < 0x80 {
+                    // ASCII inside a mixed run: no decode, no width lookup, no cluster triggers
+                    if col >= cols {
+                        break;
+                    }
+                    u = b0 as u32;
+                    clen = 1;
+                    w = 1usize;
+                } else {
+                    let Some((c, l)) = Self::decode_utf8(&rest[i..]) else {
+                        bad = true;
+                        break;
+                    };
+                    u = c as u32;
+                    clen = l;
+                    let k = classify(u, c);
+                    w = (k & 3) as usize;
+                    if w == 0 || k & 4 != 0 || col + w > cols {
+                        slow = true;
+                        consumed = i;
+                        break;
+                    }
+                }
+                // overwriting half of an existing wide char blanks the other half (rare)
+                // (one combined test: the destination cells are almost always plain)
+                if (cells[col].flags | if w == 2 { cells[col + 1].flags } else { 0 }) != 0 {
+                    for cc in col..col + w {
+                        let f = cells[cc].flags;
+                        if f & flags::WIDE_TAIL != 0 && cc > 0 {
+                            cells[cc - 1] = blank;
+                        }
+                        if f & flags::WIDE != 0 && cc + 1 < cols {
+                            cells[cc + 1] = blank;
+                        }
+                    }
+                }
+                if w == 2 {
+                    cells[col] = Cell { content: u, style, flags: flags::WIDE };
+                    cells[col + 1] = Cell { content: 0, style, flags: flags::WIDE_TAIL };
+                } else {
+                    cells[col] = Cell { content: u, style, flags: 0 };
+                }
+                col += w;
+                last = u;
+                i += clen;
+                consumed = i;
+                if col >= cols {
+                    break;
+                }
+            }
+            if slow && consumed == 0 && jp {
+                consumed = 0;
+            }
+            if last != 0 {
+                self.last_char = char::from_u32(last);
+                self.touch(row);
+                if col >= cols {
+                    self.cur.col = cols - 1;
+                    self.cur.pending_wrap = self.has(mode::AUTOWRAP);
+                } else {
+                    self.cur.col = col;
+                }
+            }
+            done += consumed;
+            rest = &rest[consumed..];
+            if slow {
+                // (with a pending join the first character was not decoded yet, so it may be invalid or truncated)
+                match Self::decode_utf8(rest) {
+                    Some((c, l)) => {
+                        self.print_char(c);
+                        done += l;
+                        rest = &rest[l..];
+                    }
+                    None => bad = true,
+                }
+            }
+            if bad {
+                break;
+            }
+        }
+        done
+    }
+
     fn map_charset(&self, c: char) -> char {
         if self.charsets[self.gl as usize] == b'0' {
             // DEC special graphics
@@ -530,38 +951,142 @@ impl Screen {
         c
     }
 
+    /// Does `c` extend the grapheme cluster in the previous cell (UAX #29 subset: combining marks, variation
+    /// selectors, ZWJ sequences, regional-indicator pairs, emoji skin-tone modifiers)?
+    fn extends_cluster(&self, c: char, w: u8, prev: Cell) -> bool {
+        if w == 0 {
+            return true; // combining marks, ZWJ, variation selectors, tags, Hangul V/T: always attach
+        }
+        if self.modes & mode::GRAPHEME_CLUSTER == 0 {
+            return false; // legacy: one code point, one cell
+        }
+        let u = c as u32;
+        // only a few characters can join a cluster without being zero-width themselves; everything else is
+        // a boundary, which keeps the common path free of Unicode segmentation
+        let candidate = self.join_pending || cluster_trigger(u);
+        if !candidate || prev.content == 0 {
+            return false;
+        }
+        let mut s = if prev.content & GRAPHEME_BIT != 0 {
+            self.graphemes.get(prev.content).unwrap_or("").to_string()
+        } else {
+            char::from_u32(prev.content).map(String::from).unwrap_or_default()
+        };
+        if (0x1F3FB..=0x1F3FF).contains(&u) {
+            // a skin-tone modifier only attaches to an Emoji_Modifier_Base that has none yet
+            let first = s.chars().next().map_or(0, |c| c as u32);
+            if !crate::emoji_data::is_modifier_base(first) || s.chars().any(|c| (0x1F3FB..=0x1F3FF).contains(&(c as u32))) {
+                return false;
+            }
+        }
+        s.push(c);
+        // UAX #29 extended grapheme clusters (incl. ZWJ emoji sequences, RI pairs, Indic conjuncts)
+        unicode_segmentation::UnicodeSegmentation::graphemes(s.as_str(), true).count() == 1
+    }
+
+    /// Append `c` to the cluster in the previous cell. Returns false if there is no previous cell.
+    fn join_to_prev(&mut self, c: char) -> bool {
+        let (row, mut col) = (self.cur.row, self.cur.col);
+        if !self.cur.pending_wrap {
+            if col == 0 {
+                return false;
+            }
+            col -= 1;
+        }
+        let cells = self.gr().row(row);
+        if cells[col].is_wide_tail() && col > 0 {
+            col -= 1;
+        }
+        let prev = cells[col];
+        if prev.content == 0 {
+            return false;
+        }
+        let mut s = if prev.content & GRAPHEME_BIT != 0 {
+            self.graphemes.get(prev.content).unwrap_or("").to_string()
+        } else {
+            char::from_u32(prev.content).map(String::from).unwrap_or_default()
+        };
+        if s.len() > 64 {
+            return true; // pathological cluster: drop further marks rather than grow without bound
+        }
+        let cu = c as u32;
+        if self.modes & mode::GRAPHEME_CLUSTER != 0 && ((0x1160..=0x11FF).contains(&cu) || (0xD7B0..=0xD7FF).contains(&cu)) {
+            let mut joined = s.clone();
+            joined.push(c);
+            if unicode_segmentation::UnicodeSegmentation::graphemes(joined.as_str(), true).count() != 1 {
+                return true; // a stray vowel/final jamo with no leading consonant: nothing to attach to
+            }
+        }
+        let is_vs = c == '\u{FE0E}' || c == '\u{FE0F}';
+        if is_vs {
+            // a selector only means something after a base that has an emoji variation sequence; elsewhere
+            // (letters, CJK, flags, already-emoji-presentation emoji) it is dropped, as libghostty-vt does
+            let base = s.chars().next().map_or(0, |c| c as u32);
+            if !crate::emoji_data::has_variation_sequence(base) || s.contains(c) {
+                return true;
+            }
+        }
+        s.push(c);
+        let id = self.graphemes.intern(&s);
+        let cols = self.cols;
+        let was_wide = prev.flags & flags::WIDE != 0;
+        self.g().row_mut(row)[col].content = id;
+        // with clustering on, a joined character that has its own width (Thai/Lao SARA AM and other spacing
+        // marks) makes the cluster two cells wide, as libghostty-vt does
+        if !is_vs && self.modes & mode::GRAPHEME_CLUSTER != 0 && !was_wide && col + 1 < cols && unicode_width::UnicodeWidthChar::width(c) == Some(1) {
+            let style = self.g().row_mut(row)[col].style;
+            let cells = self.g().row_mut(row);
+            cells[col].flags |= flags::WIDE;
+            cells[col + 1] = Cell { content: 0, style, flags: flags::WIDE_TAIL };
+            if self.cur.col == col + 1 && !self.cur.pending_wrap {
+                self.cur.col = (col + 2).min(cols - 1);
+                self.cur.pending_wrap = col + 2 >= cols && self.has(mode::AUTOWRAP);
+            }
+        }
+        // with clustering on, VS16 widens a narrow base to two cells and VS15 narrows a wide one
+        if is_vs && self.modes & mode::GRAPHEME_CLUSTER != 0 {
+            let style = self.g().row_mut(row)[col].style;
+            if c == '\u{FE0F}' && !was_wide && col + 1 < cols {
+                let cells = self.g().row_mut(row);
+                cells[col].flags |= flags::WIDE;
+                cells[col + 1] = Cell { content: 0, style, flags: flags::WIDE_TAIL };
+                if self.cur.col == col + 1 && !self.cur.pending_wrap {
+                    self.cur.col = (col + 2).min(cols - 1);
+                    self.cur.pending_wrap = col + 2 >= cols && self.has(mode::AUTOWRAP);
+                }
+            } else if c == '\u{FE0E}' && was_wide && col + 1 < cols {
+                let cells = self.g().row_mut(row);
+                cells[col].flags &= !flags::WIDE;
+                cells[col + 1] = Cell { content: 0, style, flags: 0 };
+                if self.cur.pending_wrap || self.cur.col == col + 2 {
+                    self.cur.col = col + 1;
+                    self.cur.pending_wrap = false;
+                }
+            }
+        }
+        self.join_pending = c == '\u{200D}' && self.modes & mode::GRAPHEME_CLUSTER != 0;
+        self.touch(row);
+        true
+    }
+
     fn print_char(&mut self, c: char) {
         let c = self.map_charset(c);
         let w = char_width(c);
         self.last_char = Some(c);
-        if w == 0 {
-            // combine with previous cell
-            let (row, mut col) = (self.cur.row, self.cur.col);
-            if !self.cur.pending_wrap {
-                if col == 0 {
-                    return;
-                }
-                col -= 1;
-            }
+        let prev = {
+            let row = self.cur.row;
+            let col = if self.cur.pending_wrap { self.cur.col } else { self.cur.col.saturating_sub(1) };
             let cells = self.gr().row(row);
+            let mut col = col.min(cells.len() - 1);
             if cells[col].is_wide_tail() && col > 0 {
                 col -= 1;
             }
-            let prev = cells[col];
-            if prev.content == 0 {
-                return;
-            }
-            let mut s = if prev.content & GRAPHEME_BIT != 0 {
-                self.graphemes.get(prev.content).unwrap_or("").to_string()
-            } else {
-                char::from_u32(prev.content).map(String::from).unwrap_or_default()
-            };
-            s.push(c);
-            let id = self.graphemes.intern(&s);
-            self.g().row_mut(row)[col].content = id;
-            self.touch(row);
+            cells[col]
+        };
+        if self.extends_cluster(c, w, prev) && (self.join_to_prev(c) || w == 0) {
             return;
         }
+        self.join_pending = false;
         let w = (w as usize).min(self.cols); // 1-column terminals: wide chars degrade to narrow
         if self.cur.pending_wrap {
             self.wrap_line();
@@ -585,11 +1110,22 @@ impl Screen {
             cells[col..col + w].fill(blank);
         }
         let style = self.pen_id;
-        self.fix_wide_at(row, col);
-        if w == 2 {
-            self.fix_wide_at(row, col + 1);
-        }
+        let blank = self.blank();
+        let cols = self.cols;
         let cells = self.g().row_mut(row);
+        // overwriting half of an existing wide char blanks the other half (rare: only when flags are set)
+        if cells[col].flags != 0 || (w == 2 && cells[col + 1].flags != 0) {
+            let tail_end = if w == 2 { col + 1 } else { col };
+            for cc in col..=tail_end {
+                let f = cells[cc].flags;
+                if f & flags::WIDE_TAIL != 0 && cc > 0 {
+                    cells[cc - 1] = blank;
+                }
+                if f & flags::WIDE != 0 && cc + 1 < cols {
+                    cells[cc + 1] = blank;
+                }
+            }
+        }
         if w == 2 {
             cells[col] = Cell { content: c as u32, style, flags: flags::WIDE };
             cells[col + 1] = Cell { content: 0, style, flags: flags::WIDE_TAIL };
@@ -597,6 +1133,7 @@ impl Screen {
             cells[col] = Cell { content: c as u32, style, flags: 0 };
         }
         self.touch(row);
+        self.join_pending = self.modes & mode::GRAPHEME_CLUSTER != 0 && (is_prepend(c as u32) || is_hangul_leading(c as u32));
         if col + w >= self.cols {
             self.cur.col = self.cols - 1;
             self.cur.pending_wrap = self.has(mode::AUTOWRAP);
@@ -634,11 +1171,15 @@ impl Screen {
                 self.erase_rows(0, row);
                 self.erase_cells(row, 0, col + 1);
             }
-            2 => self.erase_rows(0, rows),
+            2 => {
+                self.erase_rows(0, rows);
+                self.clear_visible_placements();
+            }
             3 => {
                 if !self.use_alt {
                     self.primary.drop_scrollback();
                 }
+                self.clear_placements(self.use_alt);
             }
             _ => {}
         }
@@ -766,6 +1307,9 @@ impl Screen {
             return;
         }
         self.use_alt = on;
+        if !on || clear {
+            self.clear_placements(true);
+        }
         if on && clear {
             let blank = self.blank();
             for r in 0..self.rows {
@@ -804,9 +1348,11 @@ impl Screen {
 
     // ---- SGR ---------------------------------------------------------------------------------
     fn sgr(&mut self, p: &Params) {
-        if p.is_empty() {
+        if p.is_empty() || (p.len() == 1 && p.raw(0) == 0) {
+            // SGR 0 / bare `CSI m`: by far the most common sequence; id 0 is the default style by construction
             self.pen = Style::default();
-            self.update_pen();
+            self.pen_id = 0;
+            self.blank_id = 0;
             return;
         }
         let mut i = 0;
@@ -899,10 +1445,19 @@ impl Screen {
                 self.modes &= !mode::ORIGIN;
                 self.move_to(0, 0);
                 self.touch_all();
+                if self.modes & mode::ALLOW_COLM != 0 {
+                    let (cols, rows) = (if on { 132 } else { 80 }, self.rows);
+                    self.resize_request = Some((cols, rows));
+                    if self.deccolm_resize {
+                        self.resize(cols, rows);
+                        self.resize_request = None;
+                    }
+                }
                 return;
             }
             7 => mode::AUTOWRAP,
             9 => mode::MOUSE_X10,
+            40 => mode::ALLOW_COLM,
             12 => mode::CURSOR_BLINK,
             25 => mode::CURSOR_VISIBLE,
             1000 => mode::MOUSE_BTN,
@@ -912,6 +1467,7 @@ impl Screen {
             1006 => mode::MOUSE_SGR,
             2004 => mode::BRACKETED_PASTE,
             2026 => mode::SYNC_OUTPUT,
+            2027 => mode::GRAPHEME_CLUSTER,
             47 | 1047 => {
                 self.set_alt(on, on);
                 return;
@@ -931,6 +1487,33 @@ impl Screen {
             _ => return,
         };
         if on { self.modes |= bit } else { self.modes &= !bit }
+    }
+    /// DECRQM status of a DEC private mode: 1 set, 2 reset, 0 not recognised.
+    fn dec_mode_state(&self, m: u16) -> u8 {
+        let bit = |b: u32| if self.modes & b != 0 { 1 } else { 2 };
+        match m {
+            1 => bit(mode::APP_CURSOR),
+            3 => 2,
+            5 => bit(mode::REVERSE_VIDEO),
+            6 => bit(mode::ORIGIN),
+            7 => bit(mode::AUTOWRAP),
+            9 => bit(mode::MOUSE_X10),
+            12 => bit(mode::CURSOR_BLINK),
+            25 => bit(mode::CURSOR_VISIBLE),
+            40 => bit(mode::ALLOW_COLM),
+            47 | 1047 | 1049 => {
+                if self.use_alt { 1 } else { 2 }
+            }
+            1000 => bit(mode::MOUSE_BTN),
+            1002 => bit(mode::MOUSE_DRAG),
+            1003 => bit(mode::MOUSE_ANY),
+            1004 => bit(mode::FOCUS),
+            1006 => bit(mode::MOUSE_SGR),
+            2004 => bit(mode::BRACKETED_PASTE),
+            2026 => bit(mode::SYNC_OUTPUT),
+            2027 => bit(mode::GRAPHEME_CLUSTER),
+            _ => 0,
+        }
     }
     fn set_ansi_mode(&mut self, m: u16, on: bool) {
         let bit = match m {
@@ -976,17 +1559,35 @@ fn parse_extended_color(p: &Params, i: usize) -> (Option<Color>, usize) {
 }
 
 impl Perform for Screen {
-    fn print(&mut self, s: &str) {
-        if s.is_ascii() && !self.has(mode::INSERT) && self.charsets[self.gl as usize] == b'B' {
-            self.print_ascii(s.as_bytes());
+    #[inline]
+    fn print_ascii(&mut self, mut b: &[u8]) {
+        if self.join_pending && !b.is_empty() {
+            // the previous character (a Prepend) joins whatever follows, even when a chunk boundary split them
+            self.print_char(b[0] as char);
+            b = &b[1..];
+            if b.is_empty() {
+                return;
+            }
+        }
+        if !self.has(mode::INSERT) && self.charsets[self.gl as usize] == b'B' {
+            self.print_ascii(b);
         } else {
-            for c in s.chars() {
-                self.print_char(c);
+            for &c in b {
+                self.print_char(c as char);
             }
         }
     }
 
+    fn print_utf8(&mut self, b: &[u8]) -> usize {
+        self.print_run_bytes(b)
+    }
+
+    fn print(&mut self, s: &str) {
+        self.print_run(s);
+    }
+
     fn execute(&mut self, b: u8) {
+        self.join_pending = false;
         match b {
             0x07 => self.bell = true,
             0x08 => {
@@ -1039,6 +1640,11 @@ impl Perform for Screen {
             }
             _ => {}
         }
+    }
+
+    #[inline]
+    fn sgr(&mut self, p: &Params) {
+        Screen::sgr(self, p);
     }
 
     fn csi(&mut self, p: &Params, inter: &[u8], ignored: bool, action: u8) {
@@ -1115,6 +1721,7 @@ impl Perform for Screen {
                 }
             }
             ([], b's') => self.saved = Some(self.save()),
+            ([b'?'], b'u') | ([b'>'], b'u') | ([b'<'], b'u') | ([b'='], b'u') => self.kitty_keyboard(inter, p),
             ([], b'u') => {
                 if let Some(s) = self.saved {
                     self.restore(s)
@@ -1157,8 +1764,30 @@ impl Perform for Screen {
             }
             ([b' '], b'q') => self.cursor_style = p.raw(0),
             ([b'!'], b'p') => self.reset(),
+            // DECRQM: report the state of a DEC private mode (1 set, 2 reset, 0 unknown)
+            ([b'?', b'$'], b'p') => {
+                let m = p.raw(0);
+                let st = self.dec_mode_state(m);
+                self.respond(&format!("\x1b[?{m};{st}$y"));
+            }
             _ => {}
         }
+    }
+
+    fn apc(&mut self, payload: &[u8]) {
+        self.kitty_apc(payload);
+    }
+
+    fn dcs_hook(&mut self, p: &Params, inter: &[u8], action: u8) {
+        self.sixel_hook(p, inter, action);
+    }
+
+    fn dcs_put(&mut self, b: u8) {
+        self.sixel_put(b);
+    }
+
+    fn dcs_unhook(&mut self) {
+        self.sixel_unhook();
     }
 
     fn osc(&mut self, payload: &[u8], bell: bool) {
@@ -1271,5 +1900,40 @@ impl Terminal {
     /// Identity helper so call sites read `st.sync_from(t.screen_term())`.
     pub fn screen_term(&mut self) -> &mut Terminal {
         self
+    }
+}
+
+#[cfg(test)]
+mod utf8_tests {
+    use super::*;
+
+    /// The hand-written decoder must agree with std on exactly which prefix is valid.
+    #[test]
+    fn print_run_bytes_consumes_exactly_the_valid_prefix() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let alphabet: [u8; 16] = [0x41, 0x7F, 0x80, 0xBF, 0xC0, 0xC2, 0xDF, 0xE0, 0xED, 0xEF, 0xF0, 0xF4, 0xF5, 0xFF, 0xA0, 0x9F];
+        let mut t = Screen::new(80, 24, 100);
+        for _ in 0..20000 {
+            let len = (rnd() % 12) as usize;
+            let b: Vec<u8> = (0..len).map(|_| if rnd() % 4 == 0 { rnd() as u8 } else { alphabet[(rnd() % 16) as usize] }).collect();
+            let want = match std::str::from_utf8(&b) {
+                Ok(s) => s.len(),
+                Err(e) => e.valid_up_to(),
+            };
+            assert_eq!(t.print_run_bytes(&b), want, "input {b:02x?}");
+        }
+        // every char, boundaries included
+        for cp in [0x7Fu32, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFF] {
+            let c = char::from_u32(cp).unwrap();
+            let mut buf = [0u8; 4];
+            let s = c.encode_utf8(&mut buf);
+            assert_eq!(t.print_run_bytes(s.as_bytes()), s.len(), "U+{cp:X}");
+        }
     }
 }

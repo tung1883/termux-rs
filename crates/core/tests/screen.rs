@@ -502,3 +502,265 @@ fn reflow_keeps_the_cursor_visible_when_content_exists_below_it() {
     t.screen.resize(3, 20);
     assert!(t.screen.cur.row < 20 && t.screen.cur.col < 3);
 }
+
+// ---- grapheme clusters ----------------------------------------------------------------------
+mod graphemes {
+    use termux_core::cell::{flags, GRAPHEME_BIT};
+    use termux_core::screen::Terminal;
+
+    /// A terminal with grapheme clustering (mode 2027) switched on, as an application that supports it would.
+    fn term(cols: usize, rows: usize, sb: usize) -> Terminal {
+        let mut t = Terminal::new(cols, rows, sb);
+        t.feed(b"\x1b[?2027h");
+        t
+    }
+
+    fn cell_text(t: &Terminal, row: usize, col: usize) -> String {
+        let c = t.screen.row(row)[col];
+        if c.content & GRAPHEME_BIT != 0 {
+            t.screen.graphemes.get(c.content).unwrap().to_string()
+        } else {
+            char::from_u32(c.content).map(String::from).unwrap_or_default()
+        }
+    }
+
+    #[test]
+    fn zwj_family_is_one_wide_cell() {
+        let mut t = term(20, 3, 10);
+        t.feed("a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}b".as_bytes());
+        assert_eq!(cell_text(&t, 0, 1), "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}");
+        assert!(t.screen.row(0)[1].flags & flags::WIDE != 0);
+        assert!(t.screen.row(0)[2].is_wide_tail());
+        assert_eq!(cell_text(&t, 0, 3), "b");
+        assert_eq!(t.screen.cur.col, 4);
+    }
+
+    #[test]
+    fn flag_is_one_wide_cell_and_third_indicator_starts_a_new_one() {
+        let mut t = term(20, 3, 10);
+        t.feed("\u{1F1FA}\u{1F1F8}\u{1F1EC}x".as_bytes()); // US + G
+        assert_eq!(cell_text(&t, 0, 0), "\u{1F1FA}\u{1F1F8}");
+        assert_eq!(cell_text(&t, 0, 2), "\u{1F1EC}");
+        assert_eq!(t.screen.cur.col, 5);
+    }
+
+    #[test]
+    fn skin_tone_joins_base_emoji() {
+        let mut t = term(20, 3, 10);
+        t.feed("\u{1F44D}\u{1F3FD}x".as_bytes());
+        assert_eq!(cell_text(&t, 0, 0), "\u{1F44D}\u{1F3FD}");
+        assert_eq!(cell_text(&t, 0, 2), "x");
+    }
+
+    #[test]
+    fn vs16_widens_text_presentation_heart() {
+        let mut t = term(20, 3, 10);
+        t.feed("\u{2764}x".as_bytes());
+        assert_eq!(t.screen.cur.col, 2);
+        let mut t = term(20, 3, 10);
+        t.feed("\u{2764}\u{FE0F}x".as_bytes());
+        assert!(t.screen.row(0)[0].flags & flags::WIDE != 0, "VS16 makes it wide");
+        assert!(t.screen.row(0)[1].is_wide_tail());
+        assert_eq!(cell_text(&t, 0, 2), "x");
+        assert_eq!(t.screen.cur.col, 3);
+    }
+
+    #[test]
+    fn zwj_does_not_leak_into_later_text() {
+        let mut t = term(20, 3, 10);
+        t.feed("\u{1F468}\u{200D}".as_bytes());
+        t.feed(b"ab");
+        t.feed("\u{1F600}".as_bytes());
+        assert_eq!(cell_text(&t, 0, 2), "a");
+        assert_eq!(cell_text(&t, 0, 4), "\u{1F600}");
+    }
+
+    #[test]
+    fn leading_zero_width_characters_are_dropped_not_given_a_cell() {
+        // virama, Hangul V/T jamo, tag characters and ZWJ with nothing before them (ghostty/xterm behaviour)
+        for lead in ["\u{94D}", "\u{1161}", "\u{11A8}", "\u{E0067}", "\u{E007F}", "\u{200D}"] {
+            let mut t = term(10, 2, 0);
+            t.feed(format!("{lead}x").as_bytes());
+            assert_eq!(cell_text(&t, 0, 0), "x", "lead U+{:X}", lead.chars().next().unwrap() as u32);
+            assert_eq!(t.screen.cur.col, 1);
+        }
+    }
+
+    #[test]
+    fn hangul_jamo_and_indic_conjuncts_form_single_cells() {
+        let mut t = term(10, 2, 0);
+        t.feed("\u{1100}\u{1161}\u{11A8}x".as_bytes()); // L V T -> one syllable block
+        assert_eq!(cell_text(&t, 0, 0), "\u{1100}\u{1161}\u{11A8}");
+        assert!(t.screen.row(0)[0].flags & flags::WIDE != 0);
+        assert_eq!(cell_text(&t, 0, 2), "x");
+        let mut t = term(10, 2, 0);
+        t.feed("\u{915}\u{94D}\u{937}x".as_bytes()); // ka + virama + ssa conjunct
+        assert_eq!(cell_text(&t, 0, 0), "\u{915}\u{94D}\u{937}");
+        // a joined character that has its own width makes the cluster two cells wide (libghostty-vt behaviour)
+        assert!(t.screen.row(0)[0].flags & flags::WIDE != 0);
+        assert_eq!(cell_text(&t, 0, 2), "x");
+    }
+
+    #[test]
+    fn cluster_at_line_end_and_chunk_split() {
+        let mut t = term(4, 3, 10);
+        let s = "ab\u{1F468}\u{200D}\u{1F469}";
+        for b in s.as_bytes() {
+            t.feed(std::slice::from_ref(b)); // byte-at-a-time splits every sequence
+        }
+        assert_eq!(cell_text(&t, 0, 2), "\u{1F468}\u{200D}\u{1F469}");
+        assert!(t.screen.cur.pending_wrap);
+    }
+
+    #[test]
+    fn legacy_mode_keeps_one_code_point_per_cell_but_attaches_zero_width() {
+        let mut t = Terminal::new(20, 3, 10);
+        t.feed("\u{1F468}\u{200D}\u{1F469}x".as_bytes());
+        assert_eq!(cell_text(&t, 0, 0), "\u{1F468}\u{200D}", "ZWJ attaches (width 0) but does not join the next emoji");
+        assert_eq!(cell_text(&t, 0, 2), "\u{1F469}");
+        let mut t = Terminal::new(20, 3, 10);
+        t.feed("\u{1F1FA}\u{1F1F8}".as_bytes());
+        assert_eq!(cell_text(&t, 0, 0), "\u{1F1FA}");
+        assert_eq!(cell_text(&t, 0, 2), "\u{1F1F8}", "flags are two cells without 2027");
+        let mut t = Terminal::new(20, 3, 10);
+        t.feed("\u{1F44D}\u{1F3FD}".as_bytes());
+        assert_eq!(cell_text(&t, 0, 2), "\u{1F3FD}", "tone is its own cell without 2027");
+        let mut t = Terminal::new(20, 3, 10);
+        t.feed("e\u{301}x".as_bytes());
+        assert_eq!(cell_text(&t, 0, 0), "e\u{301}", "combining marks always attach");
+    }
+
+    #[test]
+    fn decrqm_reports_mode_2027_and_it_toggles() {
+        let mut t = Terminal::new(20, 3, 10);
+        t.feed(b"\x1b[?2027$p");
+        assert_eq!(String::from_utf8(t.screen.take_responses()).unwrap(), "\x1b[?2027;2$y");
+        t.feed(b"\x1b[?2027h\x1b[?2027$p");
+        assert_eq!(String::from_utf8(t.screen.take_responses()).unwrap(), "\x1b[?2027;1$y");
+        t.feed(b"\x1b[?2027l\x1b[?2027$p");
+        assert_eq!(String::from_utf8(t.screen.take_responses()).unwrap(), "\x1b[?2027;2$y");
+        t.feed(b"\x1b[?25$p\x1b[?9999$p");
+        assert_eq!(String::from_utf8(t.screen.take_responses()).unwrap(), "\x1b[?25;1$y\x1b[?9999;0$y");
+    }
+
+    #[test]
+    fn variation_selectors_only_count_after_bases_with_variation_sequences() {
+        let mut t = term(20, 3, 10);
+        t.feed("a\u{FE0F}\u{65E5}\u{FE0E}\u{1F1FA}\u{FE0F}x".as_bytes()); // letter, CJK, flag: selector dropped
+        assert_eq!(cell_text(&t, 0, 0), "a");
+        assert_eq!(cell_text(&t, 0, 1), "\u{65E5}");
+        assert_eq!(cell_text(&t, 0, 3), "\u{1F1FA}");
+        // text-default emoji: VS16 keeps the selector and widens, VS15 keeps it and stays narrow
+        let mut t = term(20, 3, 10);
+        t.feed("\u{2600}\u{FE0F}\u{2600}\u{FE0E}x".as_bytes());
+        assert_eq!(cell_text(&t, 0, 0), "\u{2600}\u{FE0F}");
+        assert!(t.screen.row(0)[0].flags & flags::WIDE != 0);
+        assert_eq!(cell_text(&t, 0, 2), "\u{2600}\u{FE0E}");
+        assert!(t.screen.row(0)[2].flags & flags::WIDE == 0);
+        assert_eq!(cell_text(&t, 0, 3), "x");
+        // an emoji-presentation base narrowed by VS15 (star has a text variant)
+        let mut t = term(20, 3, 10);
+        t.feed("\u{2B50}\u{FE0E}x".as_bytes());
+        assert!(t.screen.row(0)[0].flags & flags::WIDE == 0);
+        assert_eq!(cell_text(&t, 0, 1), "x");
+        assert_eq!(t.screen.cur.col, 2);
+    }
+
+    #[test]
+    fn skin_tone_needs_a_modifier_base() {
+        let mut t = term(20, 3, 10);
+        t.feed("\u{1F600}\u{1F3FD}\u{1F1FA}\u{1F3FD}a\u{1F3FD}".as_bytes()); // smile, flag letter, ascii: not bases
+        assert_eq!(cell_text(&t, 0, 0), "\u{1F600}");
+        assert_eq!(cell_text(&t, 0, 2), "\u{1F3FD}");
+        let mut t = term(20, 3, 10);
+        t.feed("\u{1F44B}\u{1F3FD}\u{1F3FD}".as_bytes()); // wave + tone joins, a second tone does not
+        assert_eq!(cell_text(&t, 0, 0), "\u{1F44B}\u{1F3FD}");
+        assert_eq!(cell_text(&t, 0, 2), "\u{1F3FD}");
+    }
+
+    #[test]
+    fn zwj_only_joins_after_pictographs() {
+        let mut t = term(20, 3, 10);
+        t.feed("a\u{200D}\u{1F600}".as_bytes());
+        assert_eq!(cell_text(&t, 0, 0), "a\u{200D}");
+        assert_eq!(cell_text(&t, 0, 1), "\u{1F600}");
+    }
+}
+// ---- kitty keyboard protocol (core side: flag stack, query) ---------------------------------
+mod kitty_keyboard {
+    use termux_core::screen::Terminal;
+
+    fn reply(t: &mut Terminal) -> String {
+        String::from_utf8(t.screen.take_responses()).unwrap()
+    }
+
+    #[test]
+    fn query_push_pop_set() {
+        let mut t = Terminal::new(20, 5, 10);
+        t.feed(b"\x1b[?u");
+        assert_eq!(reply(&mut t), "\x1b[?0u");
+        t.feed(b"\x1b[>5u\x1b[?u");
+        assert_eq!(reply(&mut t), "\x1b[?5u");
+        t.feed(b"\x1b[>8u\x1b[?u");
+        assert_eq!(reply(&mut t), "\x1b[?8u");
+        t.feed(b"\x1b[<u\x1b[?u"); // pop one -> back to 5
+        assert_eq!(reply(&mut t), "\x1b[?5u");
+        t.feed(b"\x1b[=2;2u\x1b[?u"); // set bits
+        assert_eq!(reply(&mut t), "\x1b[?7u");
+        t.feed(b"\x1b[=1;3u\x1b[?u"); // reset bits
+        assert_eq!(reply(&mut t), "\x1b[?6u");
+        t.feed(b"\x1b[=9u\x1b[?u"); // replace (default mode 1); 16 is a valid flag too
+        assert_eq!(reply(&mut t), "\x1b[?9u");
+        t.feed(b"\x1b[<5u\x1b[?u"); // popping more than pushed empties the stack
+        assert_eq!(reply(&mut t), "\x1b[?0u");
+    }
+
+    #[test]
+    fn main_and_alt_screens_have_separate_stacks() {
+        let mut t = Terminal::new(20, 5, 10);
+        t.feed(b"\x1b[>1u\x1b[?1049h\x1b[?u");
+        assert_eq!(reply(&mut t), "\x1b[?0u");
+        t.feed(b"\x1b[>3u\x1b[?1049l\x1b[?u");
+        assert_eq!(reply(&mut t), "\x1b[?1u");
+    }
+
+    #[test]
+    fn stack_is_bounded_and_cursor_restore_still_works() {
+        let mut t = Terminal::new(20, 5, 10);
+        for i in 0..100u32 {
+            t.feed(format!("\x1b[>{}u", i % 32).as_bytes());
+        }
+        t.feed(b"\x1b[?u");
+        assert_eq!(reply(&mut t), "\x1b[?3u"); // 99 % 32
+        t.feed(b"\x1b[3;4H\x1b[s\x1b[10;10H\x1b[u");
+        assert_eq!((t.screen.cur.row, t.screen.cur.col), (2, 3));
+    }
+}
+
+mod deccolm {
+    use termux_core::screen::Terminal;
+
+    #[test]
+    fn needs_mode_40_and_reports_request() {
+        let mut t = Terminal::new(80, 24, 10);
+        t.feed(b"\x1b[?3h"); // ignored for sizing: mode 40 not set (still clears + homes)
+        assert_eq!(t.screen.take_resize_request(), None);
+        t.feed(b"\x1b[?40h\x1b[?3h");
+        assert_eq!(t.screen.take_resize_request(), Some((132, 24)));
+        assert_eq!(t.screen.cols(), 80, "host-driven by default: the grid is untouched");
+        t.feed(b"\x1b[?3l");
+        assert_eq!(t.screen.take_resize_request(), Some((80, 24)));
+    }
+
+    #[test]
+    fn headless_mode_resizes_and_clears() {
+        let mut t = Terminal::new(80, 24, 10);
+        t.screen.deccolm_resize = true;
+        t.feed(b"hello\x1b[?40h\x1b[?3h");
+        assert_eq!(t.screen.cols(), 132);
+        assert_eq!(t.screen.row(0)[0].content, 0, "screen cleared");
+        assert_eq!((t.screen.cur.row, t.screen.cur.col), (0, 0));
+        t.feed(b"\x1b[?3l");
+        assert_eq!(t.screen.cols(), 80);
+    }
+}

@@ -6,6 +6,8 @@ use termux_simd::{find_control, find_special};
 pub const MAX_PARAMS: usize = 16;
 pub const MAX_INTERMEDIATES: usize = 2;
 const MAX_OSC: usize = 64 * 1024;
+/// Largest APC payload delivered (kitty graphics chunks are normally <= 4 KiB of base64; be generous but bounded).
+const MAX_APC: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -23,6 +25,7 @@ enum State {
     DcsIgnore,
     OscString,
     SosPmApc,
+    ApcString,
 }
 
 /// CSI/DCS numeric parameters. A `:` separator marks the parameter as a sub-parameter
@@ -38,8 +41,13 @@ pub struct Params {
 }
 
 impl Params {
+    #[inline]
     fn clear(&mut self) {
-        *self = Params::default();
+        self.len = 0;
+        self.cur = 0;
+        self.have_cur = false;
+        self.next_is_sub = false;
+        self.colon_mask = 0;
     }
     fn digit(&mut self, d: u8) {
         self.cur = (self.cur * 10 + (d - b'0') as u32).min(u16::MAX as u32);
@@ -92,12 +100,41 @@ impl Params {
 pub trait Perform {
     /// A run of printable characters (valid UTF-8, no controls).
     fn print(&mut self, _s: &str) {}
+    /// A run of printable ASCII (0x20..0x7E) only; lets sinks skip re-validating. Defaults to `print`.
+    #[inline]
+    fn print_ascii(&mut self, b: &[u8]) {
+        // SAFETY: callers pass only bytes in 0x20..0x7F.
+        self.print(unsafe { core::str::from_utf8_unchecked(b) })
+    }
+    /// Text run that may contain multi-byte UTF-8. Consume the longest valid, char-aligned prefix and
+    /// return its length; the parser handles whatever is left (invalid or truncated sequences).
+    /// Defaults to validating with std and delegating to `print`.
+    #[inline]
+    fn print_utf8(&mut self, b: &[u8]) -> usize {
+        let ok = match core::str::from_utf8(b) {
+            Ok(s) => s.len(),
+            Err(e) => e.valid_up_to(),
+        };
+        if ok > 0 {
+            // SAFETY: validated above.
+            self.print(unsafe { core::str::from_utf8_unchecked(&b[..ok]) });
+        }
+        ok
+    }
     /// C0 control (and DEL is ignored by the parser).
     fn execute(&mut self, _byte: u8) {}
     fn csi(&mut self, _params: &Params, _intermediates: &[u8], _ignored: bool, _action: u8) {}
+    /// `CSI Pm m` without intermediates (SGR): the most frequent sequence in coloured output gets its own entry
+    /// point so sinks can skip the general dispatch. Defaults to `csi`.
+    #[inline]
+    fn sgr(&mut self, params: &Params) {
+        self.csi(params, &[], false, b'm');
+    }
     fn esc(&mut self, _intermediates: &[u8], _byte: u8) {}
     /// Full OSC payload (without the introducer and terminator).
     fn osc(&mut self, _payload: &[u8], _bell_terminated: bool) {}
+    /// Full APC payload (`ESC _ ... ST`), e.g. the kitty graphics protocol.
+    fn apc(&mut self, _payload: &[u8]) {}
     fn dcs_hook(&mut self, _params: &Params, _intermediates: &[u8], _action: u8) {}
     fn dcs_put(&mut self, _byte: u8) {}
     fn dcs_unhook(&mut self) {}
@@ -111,6 +148,8 @@ pub struct Parser {
     ignore: bool,
     osc: Vec<u8>,
     osc_overflow: bool,
+    apc: Vec<u8>,
+    apc_overflow: bool,
     /// partial UTF-8 sequence carried across feed() calls
     pend: [u8; 4],
     pend_len: u8,
@@ -137,6 +176,8 @@ impl Parser {
             ignore: false,
             osc: Vec::new(),
             osc_overflow: false,
+            apc: Vec::new(),
+            apc_overflow: false,
             pend: [0; 4],
             pend_len: 0,
             pend_need: 0,
@@ -184,12 +225,25 @@ impl Parser {
                     }
                     continue;
                 }
-                let n = find_special(bytes);
+                let n = if bytes[0] < 0x20 { 0 } else { find_special(bytes) };
                 if n > 0 {
                     // SAFETY: bytes[..n] are all < 0x7F and >= 0x20 => ASCII.
-                    p.print(unsafe { core::str::from_utf8_unchecked(&bytes[..n]) });
+                    p.print_ascii(&bytes[..n]);
                     bytes = &bytes[n..];
                     continue;
+                }
+                let b0 = bytes[0];
+                if b0 < 0x20 && b0 != 0x1B && b0 != 0x18 && b0 != 0x1A {
+                    // plain C0 control in Ground: no state change, skip the state machine
+                    p.execute(b0);
+                    bytes = &bytes[1..];
+                    continue;
+                }
+                if bytes[0] == 0x1B && bytes.len() > 2 && bytes[1] == b'[' {
+                    if let Some(k) = self.csi_fast(p, &bytes[2..]) {
+                        bytes = &bytes[2 + k..];
+                        continue;
+                    }
                 }
                 if bytes[0] >= 0x80 {
                     let m = find_control(bytes);
@@ -205,7 +259,64 @@ impl Parser {
         }
     }
 
+    /// Fast path for a complete `CSI [?<=>] params final` entirely inside `rest` (bytes after `ESC [`).
+    /// Returns bytes consumed, or None (nothing consumed, parser state untouched) when the sequence has
+    /// intermediates, sub-parameters, embedded controls, or is split by the end of the chunk.
+    #[inline]
+    fn csi_fast<P: Perform>(&mut self, p: &mut P, rest: &[u8]) -> Option<usize> {
+        self.clear();
+        let mut i = 0;
+        if let Some(&m @ 0x3C..=0x3F) = rest.first() {
+            self.collect(m);
+            i = 1;
+        }
+        // parse into locals and publish once: far fewer stores than updating `self.params` per digit
+        let mut vals = [0u16; MAX_PARAMS];
+        let (mut len, mut cur, mut have) = (0usize, 0u32, false);
+        while i < rest.len() {
+            let b = rest[i];
+            i += 1;
+            match b {
+                b'0'..=b'9' => {
+                    cur = (cur * 10 + (b - b'0') as u32).min(u16::MAX as u32);
+                    have = true;
+                }
+                b';' => {
+                    if len < MAX_PARAMS {
+                        vals[len] = cur as u16;
+                        len += 1;
+                    }
+                    cur = 0;
+                    have = false;
+                }
+                0x40..=0x7E => {
+                    if have || len > 0 {
+                        if len < MAX_PARAMS {
+                            vals[len] = cur as u16;
+                            len += 1;
+                        }
+                    }
+                    self.params.vals = vals;
+                    self.params.len = len as u8;
+                    if b == b'm' && self.inter_len == 0 {
+                        p.sgr(&self.params);
+                        return Some(i);
+                    }
+                    p.csi(&self.params, &self.inter[..self.inter_len as usize], false, b);
+                    return Some(i);
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     fn print_utf8_run<P: Perform>(&mut self, p: &mut P, mut run: &[u8], at_end: bool) {
+        let k = p.print_utf8(run);
+        run = &run[k..];
+        if run.is_empty() {
+            return;
+        }
         loop {
             match core::str::from_utf8(run) {
                 Ok(s) => {
@@ -255,7 +366,7 @@ impl Parser {
         use State::*;
         // "anywhere" transitions (not inside strings, which have their own handling)
         match self.state {
-            OscString | DcsPassthrough | SosPmApc | DcsEntry | DcsParam | DcsIntermediate | DcsIgnore => {}
+            OscString | DcsPassthrough | SosPmApc | ApcString | DcsEntry | DcsParam | DcsIntermediate | DcsIgnore => {}
             _ => match b {
                 0x18 | 0x1A => {
                     p.execute(b);
@@ -299,7 +410,13 @@ impl Parser {
                     self.clear();
                     self.enter(DcsEntry);
                 }
-                b'X' | b'^' | b'_' => {
+                b'_' => {
+                    self.apc.clear();
+                    self.apc_overflow = false;
+                    self.str_esc = false;
+                    self.enter(ApcString);
+                }
+                b'X' | b'^' => {
                     self.str_esc = false;
                     self.enter(SosPmApc);
                 }
@@ -448,6 +565,40 @@ impl Parser {
                     p.dcs_put(b);
                 }
             }
+            ApcString => {
+                if self.str_esc {
+                    self.str_esc = false;
+                    if b == b'\\' {
+                        if !self.apc_overflow {
+                            p.apc(&self.apc);
+                        }
+                        self.apc.clear();
+                        self.enter(Ground);
+                    } else {
+                        // ESC inside APC aborts it and starts a new sequence
+                        self.apc.clear();
+                        self.clear();
+                        self.state = Escape;
+                        self.advance(p, b);
+                    }
+                } else {
+                    match b {
+                        0x1B => self.str_esc = true,
+                        0x18 | 0x1A => {
+                            self.apc.clear();
+                            self.enter(Ground)
+                        }
+                        0x00..=0x1F => {}
+                        _ => {
+                            if self.apc.len() < MAX_APC {
+                                self.apc.push(b);
+                            } else {
+                                self.apc_overflow = true;
+                            }
+                        }
+                    }
+                }
+            }
             OscString => {
                 if self.str_esc {
                     self.str_esc = false;
@@ -516,6 +667,9 @@ mod tests {
         }
         fn osc(&mut self, d: &[u8], bell: bool) {
             self.0.push(format!("O:{}:{}", String::from_utf8_lossy(d), bell));
+        }
+        fn apc(&mut self, d: &[u8]) {
+            self.0.push(format!("A:{}", String::from_utf8_lossy(d)));
         }
         fn dcs_hook(&mut self, p: &Params, i: &[u8], a: u8) {
             self.0.push(format!("H:{:?}|{}|{}", p.as_slice(), String::from_utf8_lossy(i), a as char));
@@ -634,5 +788,25 @@ mod tests {
             let mut r = Rec::default();
             p.feed(&mut r, &buf);
         }
+    }
+
+    #[test]
+    fn apc_payload_and_chunking() {
+        let whole = run(&[b"a\x1b_Ga=q,i=1;AAAA\x1b\\b"]);
+        assert_eq!(whole, vec!["P:a", "A:Ga=q,i=1;AAAA", "P:b"]);
+        let bytes = b"a\x1b_Ga=q,i=1;AAAA\x1b\\b";
+        for cut in 1..bytes.len() {
+            assert_eq!(run(&[&bytes[..cut], &bytes[cut..]]), whole, "split at {cut}");
+        }
+    }
+
+    #[test]
+    fn apc_aborts_on_can_and_esc_restarts_and_oversize_is_dropped() {
+        assert_eq!(run(&[b"\x1b_Gabc\x18x"]), vec!["P:x"]);
+        assert_eq!(run(&[b"\x1b_Gabc\x1b[1mz"]), run(&[b"\x1b[1mz"]));
+        let mut big = b"\x1b_G".to_vec();
+        big.extend(std::iter::repeat(b'A').take(super::MAX_APC + 10));
+        big.extend_from_slice(b"\x1b\\ok");
+        assert_eq!(run(&[&big]), vec!["P:ok"]);
     }
 }

@@ -6,6 +6,9 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 termux-simd = { path = "../simd" }
+unicode-segmentation = "1"
+unicode-width = "0.2"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 [features]
 force-scalar = ["termux-simd/force-scalar"]
