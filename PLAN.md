@@ -11,7 +11,7 @@ All measurements and their caveats: `bench/results/phase0-2-baseline.md`, `bench
 | 2 grid/screen/scrollback | done | 8-byte cells, slab ring, OSC 4/8/10-12/52, reflow on resize, DECCOLM, full DEC graphics |
 | 3 conformance + input | done | 16/18 traces match alacritty at every chunk (12 real-app + vttest); 2 diffs are alacritty deviating from xterm; input encoders unit-tested. esctest not run (iTerm-specific) |
 | 4 PTY, threads, snapshot | done | measured on device; TSan-clean stress test |
-| 5 renderer | done | GLES3 single-pass; fallback fonts, procedural box/blocks/powerline, synthetic bold/italic, OSC 8 underline. Not done: colour emoji, complex-script shaping |
+| 5 renderer | done | GLES3 single-pass; fallback fonts, procedural box/blocks/powerline, synthetic bold/italic, OSC 8 underline. Colour emoji: done (platform text engine into a colour atlas). Not done: complex-script shaping |
 | 6 Android shell | done | runs as the real Termux (`com.termux`) fork; SurfaceView |
 | 7 compatibility | done (see below) | pkg install, vim, tmux, htop, git, ssh, python, fzf, less verified on the phone; colors.properties live reload |
 
@@ -20,11 +20,11 @@ All measurements and their caveats: `bench/results/phase0-2-baseline.md`, `bench
 - **Termux plugins (API/Boot/Widget/Styling)**: not installed or tested. They talk to the app through intents and custom permissions and are signature-gated, so they only work if signed with the same key as the fork. Decision: out of scope until a release key exists; the fork does not change the Java service/intent layer they use.
 - **Settings**: colors.properties, termux.properties, font.ttf are handled by Termux's unchanged Java code; colour reload is bridged to the Rust palette (verified live). Cursor blink follows `terminal-cursor-blink-rate`.
 - **Reflow**: implemented (wrapped lines re-wrap, cursor tracked, wide chars never split); alternate screen is cleared on resize like most terminals.
-- **Release / signing**: NOT done. The installed fork is debug-signed. A release key is the maintainer's decision, and changing the signing key on a device forces an uninstall (data loss) unless the same key is reused; see "Open decisions".
+- **Release / signing**: release build and key done (key at `~/.termux-rs/keystore.properties`, not in the repo; arm64 only). The phone still runs the debug-signed fork: switching to the release key forces an uninstall (data loss), so it is the maintainer's call when.
 - **Licence**: MIT OR Apache-2.0 for termux-rs; the Termux fork patch derives from GPLv3 Termux code, so the combined APK is GPLv3 (`termux-fork/README.md`).
 
 ## Known limits
-No colour-emoji glyphs (clusters are modelled and positioned correctly, but drawn with the monochrome base glyph), no complex-script shaping, no DECDHL/VT52, no kitty unicode placeholders / animation frames, kitty file/shm transmission is refused by default, DECCOLM only resizes when the host asks for it (`take_resize_request` / `deccolm_resize`), selection text joining follows wrapped-line flags only,
+no complex-script shaping, no DECDHL/VT52, no kitty unicode placeholders / animation frames, kitty file/shm transmission is refused by default, DECCOLM only resizes when the host asks for it (`take_resize_request` / `deccolm_resize`), selection text joining follows wrapped-line flags only,
 cursor blink variants of DECSCUSR are ignored (blink follows the Termux setting), on-screen latency is bounded by Android's compositor (see LATENCY.md).
 
 ## Open decisions (need the owner)
