@@ -1,3 +1,58 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 33c88d1..8e3be1d 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -77,6 +77,12 @@ android {
+         }
+     }
+ 
++    // termux-rs release key: ~/.termux-rs/keystore.properties (storeFile, keyAlias, storePassword, keyPassword), or the
++    // TERMUX_RS_KEYSTORE_PROPERTIES environment variable pointing at such a file. Never committed.
++    def rsKeys = new Properties()
++    def rsKeyFile = new File(System.getenv('TERMUX_RS_KEYSTORE_PROPERTIES') ?: (System.getProperty('user.home') + '/.termux-rs/keystore.properties'))
++    if (rsKeyFile.exists()) rsKeyFile.withInputStream { rsKeys.load(it) }
++
+     signingConfigs {
+         debug {
+             storeFile file('testkey_untrusted.jks')
+@@ -84,6 +90,14 @@ android {
+             storePassword 'xrj45yWGLbsO7W0v'
+             keyPassword 'xrj45yWGLbsO7W0v'
+         }
++        if (rsKeys.containsKey('storeFile')) {
++            release {
++                storeFile file(rsKeys['storeFile'])
++                keyAlias rsKeys['keyAlias']
++                storePassword rsKeys['storePassword']
++                keyPassword rsKeys['keyPassword']
++            }
++        }
+     }
+ 
+     buildTypes {
+@@ -91,6 +105,9 @@ android {
+             minifyEnabled true
+             shrinkResources false // Reproducible builds
+             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
++            if (rsKeys.containsKey('storeFile')) signingConfig signingConfigs.release
++            // the Rust library is only built for arm64 so far
++            ndk { abiFilters 'arm64-v8a' }
+         }
+ 
+         debug {
+diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
+index 7365abb..8ab11cb 100644
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -10,3 +10,8 @@
+ -dontobfuscate
+ #-renamesourcefileattribute SourceFile
+ #-keepattributes SourceFile,LineNumberTable
++
++# termux-rs: the Rust library calls these by name (JNI), and R8 cannot see that
++-keep class com.termux.terminal.RustCore { *; }
++-keepclassmembers class com.termux.terminal.TerminalSession { void nativeInput(); *; }
++-keepclasseswithmembernames class * { native <methods>; }
 diff --git a/app/src/main/java/com/termux/app/terminal/TermuxTerminalSessionActivityClient.java b/app/src/main/java/com/termux/app/terminal/TermuxTerminalSessionActivityClient.java
 index bd78914..8904974 100644
 --- a/app/src/main/java/com/termux/app/terminal/TermuxTerminalSessionActivityClient.java
@@ -417,12 +472,15 @@ index b8da113..0000000
 -}
 diff --git a/terminal-emulator/src/main/java/com/termux/terminal/RustCore.java b/terminal-emulator/src/main/java/com/termux/terminal/RustCore.java
 new file mode 100644
-index 0000000..e701142
+index 0000000..119ceb9
 --- /dev/null
 +++ b/terminal-emulator/src/main/java/com/termux/terminal/RustCore.java
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,120 @@
 +package com.termux.terminal;
 +
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.graphics.Paint;
 +import android.view.Surface;
 +
 +/** JNI bridge to the termux-rs core (parser, screen, GPU renderer). One native handle per terminal. */
@@ -448,7 +506,7 @@ index 0000000..e701142
 +
 +    // indices into state()
 +    public static final int S_CURSOR_ROW = 0, S_CURSOR_COL = 1, S_MODES = 2, S_TRANSCRIPT_ROWS = 3, S_ALT = 4,
-+        S_CURSOR_STYLE = 5, S_SCROLL_COUNTER = 6, S_FLAGS = 7, S_COLS = 8, S_ROWS = 9;
++        S_CURSOR_STYLE = 5, S_SCROLL_COUNTER = 6, S_FLAGS = 7, S_COLS = 8, S_ROWS = 9, S_KITTY_KB = 10;
 +    public static final int F_TITLE = 1, F_BELL = 2, F_CLIPBOARD = 4, F_COLORS = 8;
 +
 +    public static native long create(int cols, int rows, int transcriptRows);
@@ -480,6 +538,61 @@ index 0000000..e701142
 +    public static native void attach(long h, Surface s, int w, int hgt, String fontPath, float px, float cellW,
 +                                     int cellH, int baseline, float originY);
 +    public static native void detach(long h);
++    /**
++     * Read the PTY master `fd` on a native thread (no Java byte[] round trip) and parse it; terminal replies are
++     * written back natively. `session.nativeInput()` is called after each parsed chunk.
++     */
++    public static native void startReader(long h, int fd, TerminalSession session);
++    /** Stop the native reader started by {@link #startReader}; blocks until its thread has exited. */
++    public static native void stopReader(long h);
++    /**
++     * Encode a key event with the kitty keyboard protocol when the application enabled it.
++     * keyType: 0 char (code = codepoint), 1 Enter, 2 Tab, 3 BackTab, 4 Backspace, 5 Escape, 6 Up, 7 Down, 8 Right,
++     * 9 Left, 10 Home, 11 End, 12 PageUp, 13 PageDown, 14 Insert, 15 Delete, 16+n F(n).
++     * mods: 1 shift, 2 alt, 4 ctrl, 8 super, 64 caps lock, 128 num lock. event: 0 press, 1 repeat, 2 release.
++     */
++    /** Let programs in the terminal read the screen and command history through OSC 7770. */
++    public static native void setAgentApi(long h, boolean on);
++
++    public static native byte[] encodeKey(long h, int keyType, int code, int mods, int event, int shifted, int base, String text);
++
++    private static Bitmap sGlyphBitmap;
++    private static Canvas sGlyphCanvas;
++    private static final Paint sGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
++
++    /**
++     * Called from the Rust render thread: draws {@code text} (an emoji cluster) centred in a w x h box with the platform's
++     * colour emoji font and returns the pixels as premultiplied RGBA bytes (w * h * 4), or null.
++     */
++    public static synchronized byte[] colorGlyph(String text, int w, int h) {
++        try {
++            if (w <= 0 || h <= 0) return null;
++            if (sGlyphBitmap == null || sGlyphBitmap.getWidth() != w || sGlyphBitmap.getHeight() != h) {
++                sGlyphBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
++                sGlyphCanvas = new Canvas(sGlyphBitmap);
++            }
++            sGlyphBitmap.eraseColor(0);
++            Paint p = sGlyphPaint;
++            p.setTextSize(100f);
++            float adv = p.measureText(text);
++            Paint.FontMetrics fm = p.getFontMetrics();
++            float hh = fm.descent - fm.ascent;
++            if (adv <= 0 || hh <= 0) return null;
++            // fit the cluster inside the box (an emoji is about as wide as it is tall)
++            float scale = Math.min(w / adv, h / hh) * 0.96f;
++            p.setTextSize(100f * scale);
++            adv = p.measureText(text);
++            fm = p.getFontMetrics();
++            float x = (w - adv) / 2f;
++            float y = (h - (fm.descent - fm.ascent)) / 2f - fm.ascent;
++            sGlyphCanvas.drawText(text, x, y, p);
++            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(w * h * 4);
++            sGlyphBitmap.copyPixelsToBuffer(buf);
++            return buf.array();
++        } catch (Throwable t) {
++            return null;
++        }
++    }
 +
 +    private RustCore() {}
 +}
@@ -1762,10 +1875,10 @@ index 26ce712..99c987a 100644
 -
  }
 diff --git a/terminal-emulator/src/main/java/com/termux/terminal/TerminalEmulator.java b/terminal-emulator/src/main/java/com/termux/terminal/TerminalEmulator.java
-index 5e943ab..68463db 100644
+index 5e943ab..1a60f05 100644
 --- a/terminal-emulator/src/main/java/com/termux/terminal/TerminalEmulator.java
 +++ b/terminal-emulator/src/main/java/com/termux/terminal/TerminalEmulator.java
-@@ -3,3567 +3,234 @@ package com.termux.terminal;
+@@ -3,3567 +3,239 @@ package com.termux.terminal;
  import android.util.Base64;
  
  import java.nio.charset.StandardCharsets;
@@ -2205,7 +2318,7 @@ index 5e943ab..68463db 100644
 -    /** The cached value for this emulator for `TerminalView.mTopRow` as sessions/emulators may be switched.*/
 +    private final TerminalBuffer mScreen;
 +    private volatile boolean mStateDirty = true;
-+    private final int[] mState = new int[10];
++    private final int[] mState = new int[11];
 +    private int mScrollCounter;
      private int mTopRow;
 -
@@ -2445,7 +2558,7 @@ index 5e943ab..68463db 100644
 +        if (!mStateDirty) return;
 +        mStateDirty = false;
 +        int[] s = RustCore.state(mHandle);
-+        System.arraycopy(s, 0, mState, 0, mState.length);
++        System.arraycopy(s, 0, mState, 0, Math.min(s.length, mState.length));
 +        mScrollCounter += s[RustCore.S_SCROLL_COUNTER];
      }
  
@@ -2491,6 +2604,11 @@ index 5e943ab..68463db 100644
 +        if (s == 5 || s == 6) return TERMINAL_CURSOR_STYLE_BAR;
 +        return TERMINAL_CURSOR_STYLE_BLOCK;
 +    }
++    /** Active kitty keyboard protocol flags (0 = legacy key encoding). */
++    public int getKittyKeyboardFlags() { refreshState(); return mState[RustCore.S_KITTY_KB]; }
++    public long handle() { return mHandle; }
++    /** Called from the native reader thread after it parsed new output. */
++    void markStateDirty() { mStateDirty = true; }
 +    public boolean isAlternateBufferActive() { refreshState(); return mState[RustCore.S_ALT] != 0; }
 +    public boolean isReverseVideo() { return mode(RustCore.MODE_REVERSE_VIDEO); }
 +    public boolean isCursorEnabled() { return mode(RustCore.MODE_CURSOR_VISIBLE); }
@@ -5777,7 +5895,7 @@ index 14de528..0000000
 -
 -}
 diff --git a/terminal-emulator/src/main/java/com/termux/terminal/TerminalSession.java b/terminal-emulator/src/main/java/com/termux/terminal/TerminalSession.java
-index caea870..81e3dee 100644
+index caea870..c23d232 100644
 --- a/terminal-emulator/src/main/java/com/termux/terminal/TerminalSession.java
 +++ b/terminal-emulator/src/main/java/com/termux/terminal/TerminalSession.java
 @@ -37,6 +37,9 @@ public final class TerminalSession extends TerminalOutput {
@@ -5790,24 +5908,56 @@ index caea870..81e3dee 100644
      /**
       * A queue written to from a separate thread when the process outputs, and read by main thread to process by
       * terminal emulator.
-@@ -134,12 +137,13 @@ public final class TerminalSession extends TerminalOutput {
-             @Override
-             public void run() {
-                 try (InputStream termIn = new FileInputStream(terminalFileDescriptorWrapped)) {
+@@ -122,6 +125,13 @@ public final class TerminalSession extends TerminalOutput {
+      */
+     public void initializeEmulator(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
+         mEmulator = new TerminalEmulator(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
++        // opt-in: a file $HOME/.termux/agent-api lets programs in this terminal read the screen and command history (OSC 7770)
++        for (String e : mEnv) {
++            if (e.startsWith("HOME=")) {
++                RustCore.setAgentApi(mEmulator.mHandle, new java.io.File(e.substring(5), ".termux/agent-api").exists());
++                break;
++            }
++        }
+ 
+         int[] processId = new int[1];
+         mTerminalFileDescriptor = JNI.createSubprocess(mShellPath, mCwd, mArgs, mEnv, processId, rows, columns, cellWidthPixels, cellHeightPixels);
+@@ -130,22 +140,8 @@ public final class TerminalSession extends TerminalOutput {
+ 
+         final FileDescriptor terminalFileDescriptorWrapped = wrapFileDescriptor(mTerminalFileDescriptor, mClient);
+ 
+-        new Thread("TermSessionInputReader[pid=" + mShellPid + "]") {
+-            @Override
+-            public void run() {
+-                try (InputStream termIn = new FileInputStream(terminalFileDescriptorWrapped)) {
 -                    final byte[] buffer = new byte[4096];
-+                    final byte[] buffer = new byte[32 * 1024];
-                     while (true) {
-                         int read = termIn.read(buffer);
-                         if (read == -1) return;
+-                    while (true) {
+-                        int read = termIn.read(buffer);
+-                        if (read == -1) return;
 -                        if (!mProcessToTerminalIOQueue.write(buffer, 0, read)) return;
 -                        mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
-+                        // termux-rs: parse here, off the UI thread. The UI only gets a coalesced wake-up.
-+                        mEmulator.append(buffer, read);
-+                        if (!mUpdatePending.getAndSet(true)) mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
-                     }
-                 } catch (Exception e) {
-                     // Ignore, just shutting down.
-@@ -176,6 +180,10 @@ public final class TerminalSession extends TerminalOutput {
+-                    }
+-                } catch (Exception e) {
+-                    // Ignore, just shutting down.
+-                }
+-            }
+-        }.start();
++        // termux-rs: the PTY is read and parsed on a native thread; Java only receives a coalesced wake-up
++        RustCore.startReader(mEmulator.mHandle, mTerminalFileDescriptor, this);
+ 
+         new Thread("TermSessionOutputWriter[pid=" + mShellPid + "]") {
+             @Override
+@@ -173,9 +169,20 @@ public final class TerminalSession extends TerminalOutput {
+ 
+     }
+ 
++    /** Called from the native reader thread (any thread) after it parsed more output. */
++    void nativeInput() {
++        TerminalEmulator e = mEmulator;
++        if (e != null) e.markStateDirty();
++        if (!mUpdatePending.getAndSet(true)) mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
++    }
++
      /** Write data to the shell process. */
      @Override
      public void write(byte[] data, int offset, int count) {
@@ -5818,7 +5968,7 @@ index caea870..81e3dee 100644
          if (mShellPid > 0) mTerminalToProcessIOQueue.write(data, offset, count);
      }
  
-@@ -340,9 +348,9 @@ public final class TerminalSession extends TerminalOutput {
+@@ -340,9 +347,9 @@ public final class TerminalSession extends TerminalOutput {
  
          @Override
          public void handleMessage(Message msg) {
@@ -5831,7 +5981,7 @@ index caea870..81e3dee 100644
                  notifyScreenUpdate();
              }
  
-@@ -362,6 +370,7 @@ public final class TerminalSession extends TerminalOutput {
+@@ -362,6 +369,7 @@ public final class TerminalSession extends TerminalOutput {
  
                  byte[] bytesToWrite = exitDescription.getBytes(StandardCharsets.UTF_8);
                  mEmulator.append(bytesToWrite, bytesToWrite.length);
@@ -9497,7 +9647,7 @@ index 787902c..0791156 100644
 +    }
  }
 diff --git a/terminal-view/src/main/java/com/termux/view/TerminalView.java b/terminal-view/src/main/java/com/termux/view/TerminalView.java
-index f4f82ad..cd53291 100644
+index f4f82ad..e54d00d 100644
 --- a/terminal-view/src/main/java/com/termux/view/TerminalView.java
 +++ b/terminal-view/src/main/java/com/termux/view/TerminalView.java
 @@ -43,7 +43,7 @@ import com.termux.terminal.TerminalSession;
@@ -9551,7 +9701,33 @@ index f4f82ad..cd53291 100644
                  mClient.onSingleTapUp(event);
                  return true;
              }
-@@ -607,6 +628,8 @@ public final class TerminalView extends View {
+@@ -222,7 +243,7 @@ public final class TerminalView extends View {
+                         int diff = mouseTrackingAtStartOfFling ? (newY - mLastY) : (newY - mTopRow);
+                         doScroll(e2, diff);
+                         mLastY = newY;
+-                        if (more) post(this);
++                        if (more) postOnAnimation(this); // once per frame: post(this) spun the UI thread
+                     }
+                 });
+ 
+@@ -575,6 +596,16 @@ public final class TerminalView extends View {
+     void doScroll(MotionEvent event, int rowsDown) {
+         boolean up = rowsDown < 0;
+         int amount = Math.abs(rowsDown);
++        if (amount == 0) return;
++        if (!mEmulator.isMouseTrackingActive() && !mEmulator.isAlternateBufferActive()) {
++            // plain scrollback: same result as stepping one row at a time, with a single state push
++            int newTop = Math.min(0, Math.max(-(mEmulator.getScreen().getActiveTranscriptRows()), mTopRow + rowsDown));
++            if (newTop != mTopRow) {
++                setTopRow(newTop);
++                if (!awakenScrollBars()) invalidate();
++            }
++            return;
++        }
+         for (int i = 0; i < amount; i++) {
+             if (mEmulator.isMouseTrackingActive()) {
+                 sendMouseEventCode(event, up ? TerminalEmulator.MOUSE_WHEELUP_BUTTON : TerminalEmulator.MOUSE_WHEELDOWN_BUTTON, true);
+@@ -607,6 +638,8 @@ public final class TerminalView extends View {
      public boolean onTouchEvent(MotionEvent event) {
          if (mEmulator == null) return true;
          final int action = event.getAction();
@@ -9560,7 +9736,7 @@ index f4f82ad..cd53291 100644
  
          if (isSelectingText()) {
              updateFloatingToolbarVisibility(event);
-@@ -770,6 +793,8 @@ public final class TerminalView extends View {
+@@ -770,6 +803,8 @@ public final class TerminalView extends View {
      public boolean onKeyDown(int keyCode, KeyEvent event) {
          if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
              mClient.logInfo(LOG_TAG, "onKeyDown(keyCode=" + keyCode + ", isSystem()=" + event.isSystem() + ", event=" + event + ")");
@@ -9569,7 +9745,78 @@ index f4f82ad..cd53291 100644
          if (mEmulator == null) return true;
          if (isSelectingText()) {
              stopTextSelectionMode();
-@@ -994,6 +1019,7 @@ public final class TerminalView extends View {
+@@ -787,6 +822,8 @@ public final class TerminalView extends View {
+             return super.onKeyDown(keyCode, event);
+         }
+ 
++        if (mEmulator.getKittyKeyboardFlags() != 0 && kittyKey(keyCode, event, false)) return true;
++
+         final int metaState = event.getMetaState();
+         final boolean controlDown = event.isCtrlPressed() || mClient.readControlKey();
+         final boolean leftAltDown = (metaState & KeyEvent.META_ALT_LEFT_ON) != 0 || mClient.readAltKey();
+@@ -969,6 +1006,61 @@ public final class TerminalView extends View {
+             return super.onKeyUp(keyCode, event);
+         }
+ 
++        // kitty keyboard protocol "report event types": key releases
++        if (mEmulator != null && (mEmulator.getKittyKeyboardFlags() & 2) != 0) kittyKey(keyCode, event, true);
++
++        return true;
++    }
++
++    /** Kitty keyboard protocol: encode this key event natively. Returns true if a sequence was sent. */
++    private boolean kittyKey(int keyCode, KeyEvent event, boolean release) {
++        int type;
++        switch (keyCode) {
++            case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_NUMPAD_ENTER: type = 1; break;
++            case KeyEvent.KEYCODE_TAB: type = event.isShiftPressed() ? 3 : 2; break;
++            case KeyEvent.KEYCODE_DEL: type = 4; break;
++            case KeyEvent.KEYCODE_ESCAPE: type = 5; break;
++            case KeyEvent.KEYCODE_DPAD_UP: type = 6; break;
++            case KeyEvent.KEYCODE_DPAD_DOWN: type = 7; break;
++            case KeyEvent.KEYCODE_DPAD_RIGHT: type = 8; break;
++            case KeyEvent.KEYCODE_DPAD_LEFT: type = 9; break;
++            case KeyEvent.KEYCODE_MOVE_HOME: type = 10; break;
++            case KeyEvent.KEYCODE_MOVE_END: type = 11; break;
++            case KeyEvent.KEYCODE_PAGE_UP: type = 12; break;
++            case KeyEvent.KEYCODE_PAGE_DOWN: type = 13; break;
++            case KeyEvent.KEYCODE_INSERT: type = 14; break;
++            case KeyEvent.KEYCODE_FORWARD_DEL: type = 15; break;
++            default:
++                if (keyCode >= KeyEvent.KEYCODE_F1 && keyCode <= KeyEvent.KEYCODE_F12) {
++                    type = 17 + (keyCode - KeyEvent.KEYCODE_F1);
++                } else {
++                    type = 0;
++                }
++        }
++        int code = 0, shifted = 0, base = 0;
++        String text = null;
++        if (type == 0) {
++            int meta = event.getMetaState() & ~(KeyEvent.META_CTRL_MASK | KeyEvent.META_ALT_MASK);
++            int plain = event.getUnicodeChar(0);
++            int withShift = event.getUnicodeChar(meta | KeyEvent.META_SHIFT_ON);
++            if (plain == 0 || (plain & KeyCharacterMap.COMBINING_ACCENT) != 0) return false; // dead keys / non-text keys stay legacy
++            code = plain;
++            base = plain;
++            if (withShift != 0 && withShift != plain && (withShift & KeyCharacterMap.COMBINING_ACCENT) == 0) shifted = withShift;
++            int produced = event.getUnicodeChar(meta);
++            if (produced != 0 && (produced & KeyCharacterMap.COMBINING_ACCENT) == 0) text = new String(Character.toChars(produced));
++        }
++        int mods = 0;
++        if (event.isShiftPressed() || mClient.readShiftKey()) mods |= 1;
++        if (event.isAltPressed() || mClient.readAltKey()) mods |= 2;
++        if (event.isCtrlPressed() || mClient.readControlKey()) mods |= 4;
++        if (event.isMetaPressed()) mods |= 8;
++        if (event.isCapsLockOn()) mods |= 64;
++        if (event.isNumLockOn()) mods |= 128;
++        int ev = release ? 2 : (event.getRepeatCount() > 0 ? 1 : 0);
++        byte[] out = com.termux.terminal.RustCore.encodeKey(mEmulator.handle(), type, code, mods, ev, shifted, base, text);
++        if (out == null || out.length == 0) return type != 0 || release; // consumed (e.g. a release nobody asked for)
++        mTermSession.write(out, 0, out.length);
+         return true;
+     }
+ 
+@@ -994,6 +1086,7 @@ public final class TerminalView extends View {
          if (mEmulator == null || (newColumns != mEmulator.mColumns || newRows != mEmulator.mRows)) {
              mTermSession.updateSize(newColumns, newRows, (int) mRenderer.getFontWidth(), mRenderer.getFontLineSpacing());
              mEmulator = mTermSession.getEmulator();
@@ -9577,7 +9824,7 @@ index f4f82ad..cd53291 100644
              mClient.onEmulatorSet();
  
              // Update mTerminalCursorBlinkerRunnable inner class mEmulator on session change
-@@ -1018,21 +1044,55 @@ public final class TerminalView extends View {
+@@ -1018,21 +1111,66 @@ public final class TerminalView extends View {
          }
      }
  
@@ -9593,7 +9840,8 @@ index f4f82ad..cd53291 100644
 -            }
 +    private static final String FALLBACK_FONT = "/system/fonts/DroidSansMono.ttf";
 +    private static final String USER_FONT = "/data/data/com.termux/files/home/.termux/font.ttf";
-+
+ 
+-            mRenderer.render(mEmulator, canvas, mTopRow, sel[0], sel[1], sel[2], sel[3]);
 +    /** (Re)attach the native GPU renderer for the current emulator to this view's surface. */
 +    private void attachNative() {
 +        android.view.Surface surface = getHolder().getSurface();
@@ -9603,6 +9851,7 @@ index f4f82ad..cd53291 100644
 +        }
 +        String font = new java.io.File(USER_FONT).exists() ? USER_FONT : FALLBACK_FONT;
 +        mAttachedHandle = mEmulator.mHandle;
++        mPushedTop = Integer.MIN_VALUE; // force the next push
 +        com.termux.terminal.RustCore.attach(mEmulator.mHandle, surface, getWidth(), getHeight(), font,
 +            (float) mRenderer.mTextSize, mRenderer.mFontWidth, mRenderer.mFontLineSpacing,
 +            mRenderer.getBaselineFromCellTop(), (float) mRenderer.getGridOriginY());
@@ -9610,16 +9859,25 @@ index f4f82ad..cd53291 100644
 +    }
 +
 +    /** Send scroll position and selection to the native renderer. */
++    private int mPushedTop = Integer.MIN_VALUE;
++    private final int[] mPushedSel = new int[4];
++    private boolean mPushedSelecting;
++
 +    private void pushViewState() {
 +        if (mEmulator == null || mAttachedHandle == 0) return;
 +        int[] sel = mDefaultSelectors;
 +        if (mTextSelectionCursorController != null) mTextSelectionCursorController.getSelectors(sel);
 +        boolean selecting = sel[0] != -1 || sel[1] != -1 || sel[2] != -1 || sel[3] != -1;
++        // invalidate() runs very often (every scroll step, every fling frame): only cross into native when the view changed
++        if (mPushedTop == mTopRow && mPushedSelecting == selecting && mPushedSel[0] == sel[0] && mPushedSel[1] == sel[1]
++            && mPushedSel[2] == sel[2] && mPushedSel[3] == sel[3]) return;
++        mPushedTop = mTopRow;
++        mPushedSelecting = selecting;
++        System.arraycopy(sel, 0, mPushedSel, 0, 4);
 +        // getSelectors order is (y1, y2, x1, x2) as consumed by the old renderer.
 +        com.termux.terminal.RustCore.setView(mAttachedHandle, mTopRow, sel[2], sel[0], sel[3], sel[1], selecting);
 +    }
- 
--            mRenderer.render(mEmulator, canvas, mTopRow, sel[0], sel[1], sel[2], sel[3]);
++
 +    /** Called whenever the old Canvas renderer would have redrawn: push state to the native renderer instead. */
 +    @Override
 +    public void invalidate() {
@@ -9646,7 +9904,7 @@ index f4f82ad..cd53291 100644
          }
      }
  
-@@ -1072,6 +1132,10 @@ public final class TerminalView extends View {
+@@ -1072,6 +1210,10 @@ public final class TerminalView extends View {
      }
  
      public void setTopRow(int topRow, boolean updateEmulator) {

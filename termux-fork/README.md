@@ -18,6 +18,11 @@ Added since first cut: OSC 4/10/11/12 set + query and 104/110-112 resets, cursor
 
 Kitty keyboard protocol: `TerminalView` routes key events through `RustCore.encodeKey` while the application has enabled any kitty flag; legacy encoding otherwise.
 
+Colour emoji: the render thread calls `RustCore.colorGlyph(String, w, h)` (Canvas, which reads the platform colour font) and keeps the result in a colour atlas.
+Agent API: `RustCore.setAgentApi`; `TerminalSession` enables it when `$HOME/.termux/agent-api` exists (OSC 7770 snapshot, see README).
+Release: `app/build.gradle` signs `release` with `~/.termux-rs/keystore.properties` if present (arm64 only); `app/proguard-rules.pro` keeps the classes the Rust library calls by name.
+Zoom/scroll: pinch steps no longer rebuild the GL context (render thread, coalesced `Attach`); flings step once per frame; `pushViewState` skips unchanged state.
+
 Latency probe: `RustCore.LATENCY_PROBE` (compile-time, default false) logs key-write/echo/frame timestamps;
 `stock-latency-probe.patch` adds the equivalent to unmodified Termux; `bench/scripts/latency.py` summarises logcat.
 
