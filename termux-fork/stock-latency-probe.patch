@@ -1,0 +1,77 @@
+diff --git a/terminal-emulator/src/main/java/com/termux/terminal/TerminalSession.java b/terminal-emulator/src/main/java/com/termux/terminal/TerminalSession.java
+index caea870..553542e 100644
+--- a/terminal-emulator/src/main/java/com/termux/terminal/TerminalSession.java
++++ b/terminal-emulator/src/main/java/com/termux/terminal/TerminalSession.java
+@@ -37,6 +37,10 @@ public final class TerminalSession extends TerminalOutput {
+ 
+     TerminalEmulator mEmulator;
+ 
++    /** Latency probe (measurement build only), System.nanoTime == CLOCK_MONOTONIC. */
++    public static volatile long latWrite, latEcho, latKeyNs, latMoveNs;
++    public static volatile int latMark = -1;
++
+     /**
+      * A queue written to from a separate thread when the process outputs, and read by main thread to process by
+      * terminal emulator.
+@@ -176,6 +180,7 @@ public final class TerminalSession extends TerminalOutput {
+     /** Write data to the shell process. */
+     @Override
+     public void write(byte[] data, int offset, int count) {
++        if (count > 0 && data[offset] == '=' && latWrite == 0) { latEcho = 0; latMark = '='; latWrite = latKeyNs != 0 ? latKeyNs : System.nanoTime(); latKeyNs = 0; }
+         if (mShellPid > 0) mTerminalToProcessIOQueue.write(data, offset, count);
+     }
+ 
+@@ -343,6 +348,9 @@ public final class TerminalSession extends TerminalOutput {
+             int bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false);
+             if (bytesRead > 0) {
+                 mEmulator.append(mReceiveBuffer, bytesRead);
++                if (latWrite != 0 && latEcho == 0 && latMark >= 0) {
++                    for (int i = 0; i < bytesRead; i++) if (mReceiveBuffer[i] == (byte) latMark) { latEcho = System.nanoTime(); break; }
++                }
+                 notifyScreenUpdate();
+             }
+ 
+diff --git a/terminal-view/src/main/java/com/termux/view/TerminalView.java b/terminal-view/src/main/java/com/termux/view/TerminalView.java
+index f4f82ad..0a6f7ea 100644
+--- a/terminal-view/src/main/java/com/termux/view/TerminalView.java
++++ b/terminal-view/src/main/java/com/termux/view/TerminalView.java
+@@ -607,6 +607,7 @@ public final class TerminalView extends View {
+     public boolean onTouchEvent(MotionEvent event) {
+         if (mEmulator == null) return true;
+         final int action = event.getAction();
++        if (action == MotionEvent.ACTION_MOVE) TerminalSession.latMoveNs = event.getEventTime() * 1000000L;
+ 
+         if (isSelectingText()) {
+             updateFloatingToolbarVisibility(event);
+@@ -770,6 +771,7 @@ public final class TerminalView extends View {
+     public boolean onKeyDown(int keyCode, KeyEvent event) {
+         if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
+             mClient.logInfo(LOG_TAG, "onKeyDown(keyCode=" + keyCode + ", isSystem()=" + event.isSystem() + ", event=" + event + ")");
++        TerminalSession.latKeyNs = event.getEventTime() * 1000000L;
+         if (mEmulator == null) return true;
+         if (isSelectingText()) {
+             stopTextSelectionMode();
+@@ -1034,6 +1036,11 @@ public final class TerminalView extends View {
+             // render the text selection handles
+             renderTextSelection();
+         }
++        if (TerminalSession.latWrite != 0 && TerminalSession.latEcho != 0) {
++            android.util.Log.i("lat", "LATS write=" + TerminalSession.latWrite + " echo=" + TerminalSession.latEcho + " draw=" + System.nanoTime());
++            TerminalSession.latWrite = 0;
++            TerminalSession.latEcho = 0;
++        }
+     }
+ 
+     public TerminalSession getCurrentSession() {
+@@ -1072,6 +1079,11 @@ public final class TerminalView extends View {
+     }
+ 
+     public void setTopRow(int topRow, boolean updateEmulator) {
++        if (topRow != mTopRow && mEmulator != null && TerminalSession.latMoveNs != 0 && TerminalSession.latWrite == 0) {
++            TerminalSession.latEcho = System.nanoTime();
++            TerminalSession.latWrite = TerminalSession.latMoveNs;
++            TerminalSession.latMoveNs = 0;
++        }
+         mTopRow = topRow;
+         if (updateEmulator && mEmulator != null) {
+             mEmulator.setTopRow(mTopRow);

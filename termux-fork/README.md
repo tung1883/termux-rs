@@ -1,0 +1,26 @@
+# Termux fork with the termux-rs core
+
+`0001-rust-core.patch` applies to termux/termux-app at commit `8629e63` (master, Dec 2026).
+
+What it changes
+- `terminal-emulator`: `TerminalEmulator` / `TerminalBuffer` become thin facades over `RustCore` (JNI);
+  `TerminalRow`, `TerminalSixel`, `TerminalBitmap`, `ITermImage` and the Java emulator tests are removed.
+  `TerminalSession`'s reader thread now parses (`RustCore.feed`) instead of queueing bytes for the UI thread.
+- `terminal-view`: `TerminalView` extends `SurfaceView`; the Rust renderer draws into its surface (frames go straight to the compositor).
+  `TerminalRenderer` keeps only the font metrics that define the grid.
+
+Build
+1. `cargo build --release --target x86_64-linux-android -p termux-android` (and `aarch64-linux-android`)
+2. copy `libtermux_android.so` into `app/src/main/jniLibs/{x86_64,arm64-v8a}/`
+3. `./gradlew assembleDebug -PndkVersion=<installed ndk>` (needs `local.properties` with `sdk.dir`)
+
+Added since first cut: OSC 4/10/11/12 set + query and 104/110-112 resets, cursor shapes (DECSCUSR) and blink, theme reload sync.
+
+Latency probe: `RustCore.LATENCY_PROBE` (compile-time, default false) logs key-write/echo/frame timestamps;
+`stock-latency-probe.patch` adds the equivalent to unmodified Termux; `bench/scripts/latency.py` summarises logcat.
+
+Known regressions vs stock
+- no sixel/images; no font fallback
+  or complex shaping (box-drawing/CJK need the font to contain them); transcript/selection use simplified joining.
+- the Rust cursor ignores DECSCUSR blink variants (blink follows Termux's terminal-cursor-blink-rate setting).
+- eglChooseConfig falls back to the ES2 bit; requires GLES 3.0 (emulator needs `-feature GLESDynamicVersion -gpu host`).
