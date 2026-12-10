@@ -1,0 +1,22 @@
+[package]
+name = "termux-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+termux-core = { path = ".." }
+
+[[bin]]
+name = "screen"
+path = "fuzz_targets/screen.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
