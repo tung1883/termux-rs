@@ -45,8 +45,10 @@ impl Shared {
         for slice in data.chunks(PARSE_SLICE) {
             {
                 let mut t = self.term.lock().unwrap();
+                let before = (t.screen.cur.row, t.screen.cur.col, t.screen.modes, t.screen.cursor_style);
                 t.feed(slice);
-                if t.screen.any_dirty {
+                // a cursor move or a cursor mode/style change dirties no row, but it must still be redrawn
+                if t.screen.any_dirty || before != (t.screen.cur.row, t.screen.cur.col, t.screen.modes, t.screen.cursor_style) {
                     any_dirty = true;
                 }
                 if !t.screen.responses.is_empty() {
@@ -316,6 +318,20 @@ mod tests {
         assert_eq!(st.cells[10].content, 'w' as u32);
         // nothing changed => no snapshot
         assert!(!s.snapshot(&mut st));
+    }
+
+    #[test]
+    fn cursor_only_move_wakes_the_renderer() {
+        let s = Shared::new(10, 3, 10);
+        s.feed(b"abc", &|| {});
+        let mut st = Staging::default();
+        assert!(s.snapshot_timed(&mut st).is_some());
+        assert!(s.snapshot_timed(&mut st).is_none());
+        let woke = std::cell::Cell::new(false);
+        s.feed(b"", &|| woke.set(true)); // backspace: moves the cursor, changes no cell
+        assert!(woke.get(), "cursor move must signal the renderer");
+        assert!(s.snapshot_timed(&mut st).is_some());
+        assert_eq!(st.cursor.col, 2);
     }
 
     #[test]
