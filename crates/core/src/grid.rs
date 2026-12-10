@@ -149,16 +149,21 @@ impl Grid {
     /// Reflowing resize. Logical lines (rows joined by their `wrapped` flag) are re-wrapped to `cols`; the cursor
     /// (`cursor_line` = absolute logical line index, `cursor_col`) is tracked through the re-wrap. Content stays
     /// anchored at the top when it is shorter than the screen, otherwise the screen shows the last `screen_rows` rows
-    /// up to the cursor/content end, with older rows in scrollback. Returns the new grid and the cursor (row, col)
-    /// within its screen.
-    pub fn reflow(&self, cols: usize, screen_rows: usize, scrollback: usize, cursor_line: usize, cursor_col: usize) -> (Grid, usize, usize) {
+    /// up to the cursor/content end, with older rows in scrollback. Returns the new grid, the cursor (row, col)
+    /// within its screen, and where each line in `track` (physical line indices of `self`) went: the physical line
+    /// of the new grid that holds the first cell of the old line, or None if it fell out of the window.
+    pub fn reflow(&self, cols: usize, screen_rows: usize, scrollback: usize, cursor_line: usize, cursor_col: usize, track: &[usize]) -> (Grid, usize, usize, Vec<Option<usize>>) {
         let blank_default = |c: &Cell| c.content == 0 && c.style == 0 && c.flags == 0;
         // 1. gather logical lines
         let mut logical: Vec<Vec<Cell>> = Vec::new();
         let mut buf: Vec<Cell> = Vec::new();
         let (mut cur_l, mut cur_off) = (0usize, 0usize);
+        let mut line_pos: Vec<(usize, usize)> = Vec::new(); // (logical line, offset in it) where each old line starts
         for l in 0..self.len {
             let row = self.line(l);
+            if !track.is_empty() {
+                line_pos.push((logical.len(), buf.len()));
+            }
             if l == cursor_line {
                 cur_l = logical.len();
                 cur_off = buf.len() + cursor_col.min(self.cols);
@@ -183,6 +188,14 @@ impl Grid {
         // 2. re-wrap
         let mut out: Vec<(Vec<Cell>, bool)> = Vec::new();
         let (mut cur_row, mut cur_col) = (0usize, 0usize);
+        // tracked lines: (logical line, offset) -> indices into `track`
+        let mut points: std::collections::HashMap<(usize, usize), Vec<usize>> = std::collections::HashMap::new();
+        for (k, &l) in track.iter().enumerate() {
+            if let Some(&pos) = line_pos.get(l) {
+                points.entry(pos).or_default().push(k);
+            }
+        }
+        let mut tracked_row: Vec<Option<usize>> = vec![None; track.len()];
         for (li, cells) in logical.iter().enumerate() {
             let mut row: Vec<Cell> = Vec::with_capacity(cols);
             let mut i = 0;
@@ -207,8 +220,24 @@ impl Grid {
                     cur_row = out.len();
                     cur_col = row.len();
                 }
+                if !points.is_empty() {
+                    if let Some(ks) = points.remove(&(li, i)) {
+                        for k in ks {
+                            tracked_row[k] = Some(out.len());
+                        }
+                    }
+                }
                 row.push(c);
                 i += 1;
+            }
+            if !points.is_empty() {
+                // lines that start at (or past) the end of this logical line: blank lines, or a line the cursor sits on
+                let keys: Vec<(usize, usize)> = points.keys().filter(|k| k.0 == li && k.1 >= cells.len()).copied().collect();
+                for key in keys {
+                    for k in points.remove(&key).unwrap_or_default() {
+                        tracked_row[k] = Some(out.len());
+                    }
+                }
             }
             if li == cur_l && cur_off >= cells.len() {
                 if row.len() == cols {
@@ -240,7 +269,11 @@ impl Grid {
             g.cells[base..base + cells.len()].copy_from_slice(cells);
             g.wrapped[p] = *wrapped;
         }
-        (g, cur_row - start, cur_col.min(cols - 1))
+        let new_lines = tracked_row
+            .into_iter()
+            .map(|r| r.and_then(|idx| if idx >= dropped && idx < start + screen_rows { Some(idx - dropped) } else { None }))
+            .collect();
+        (g, cur_row - start, cur_col.min(cols - 1), new_lines)
     }
 }
 

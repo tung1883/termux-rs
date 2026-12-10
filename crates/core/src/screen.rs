@@ -7,6 +7,9 @@ use crate::parser::{Params, Parser, Perform};
 #[path = "graphics.rs"]
 mod graphics;
 pub use graphics::PlacementView;
+#[path = "marks.rs"]
+mod marks;
+pub use marks::Command;
 
 pub mod mode {
     pub const APP_CURSOR: u32 = 1 << 0;
@@ -93,6 +96,11 @@ pub struct Screen {
     transient_images: Vec<u32>,
     /// rows scrolled off the top of each screen so far; absolute line of screen row r = scrolled + r
     scrolled: [i64; 2],
+    // ---- command marks (OSC 133) and the agent API, see marks.rs ----
+    commands: std::collections::VecDeque<Command>,
+    command_seq: u64,
+    cwd: Option<String>,
+    agent_api: bool,
     cell_px: (u32, u32),
     kitty_pending: Option<graphics::Pending>,
     sixel: Option<graphics::SixelAcc>,
@@ -298,6 +306,10 @@ impl Screen {
             placements: [Vec::new(), Vec::new()],
             transient_images: Vec::new(),
             scrolled: [0, 0],
+            commands: std::collections::VecDeque::new(),
+            command_seq: 0,
+            cwd: None,
+            agent_api: false,
             cell_px: (10, 20),
             kitty_pending: None,
             sixel: None,
@@ -1327,7 +1339,15 @@ impl Screen {
         }
         // reflow the primary screen (wrapped lines re-wrap to the new width); the alternate screen is just cleared
         let cursor_line = self.primary.scrollback_len() + self.cur.row;
-        let (g, row, col) = self.primary.reflow(cols, rows, self.scrollback, cursor_line, self.cur.col + self.cur.pending_wrap as usize);
+        // lines that must follow the text through the re-wrap: command marks and image placements (absolute lines)
+        let base = self.scrolled[0];
+        let sb_old = self.primary.scrollback_len() as i64;
+        let tracked = self.tracked_lines();
+        let track: Vec<usize> = tracked.iter().map(|&a| if a == i64::MIN { usize::MAX } else { (a - base + sb_old).max(-1) as usize }).collect();
+        let (g, row, col, moved) = self.primary.reflow(cols, rows, self.scrollback, cursor_line, self.cur.col + self.cur.pending_wrap as usize, &track);
+        let sb_new = g.scrollback_len() as i64;
+        let new_abs: Vec<Option<i64>> = moved.iter().map(|m| m.map(|j| base + j as i64 - sb_new)).collect();
+        self.apply_tracked_lines(&new_abs);
         self.primary = g;
         self.cur.row = row;
         self.cur.col = col;
@@ -1874,6 +1894,9 @@ impl Perform for Screen {
                 self.palette[idx] = self.default_palette[idx];
                 self.palette_changed();
             }
+            b"133" => self.semantic_prompt(rest),
+            b"7" => self.set_cwd(rest),
+            b"7770" => self.agent_query(rest, st),
             b"8" => {
                 // OSC 8 ; params ; URI   (empty URI ends the link)
                 let text = String::from_utf8_lossy(rest).into_owned();
