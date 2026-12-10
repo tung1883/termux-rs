@@ -61,7 +61,7 @@ fn main() {
         std::process::exit(2);
     }
     let data = std::fs::read(&a[1]).expect("read trace");
-    if a.get(4).map_or(false, |m| m == "contend" || m == "solo") {
+    if a.get(4).is_some_and(|m| m == "contend" || m == "solo") {
         contend(&a);
         return;
     }

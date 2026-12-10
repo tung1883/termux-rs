@@ -113,9 +113,9 @@ impl ImageStore {
         self.remove(img.id);
         while self.bytes + size > self.limits.max_total_bytes {
             let victim = self.order.iter().copied().find(|&id| !in_use(id)).or_else(|| self.order.first().copied());
-            match victim {
-                Some(v) => self.remove(v),
-                None => return None,
+            {
+                let v = victim?;
+                self.remove(v)
             }
         }
         let id = img.id;
@@ -228,7 +228,7 @@ pub fn png_decode(data: &[u8], max_pixels: u64) -> Result<(u32, u32, Vec<u8>), D
                 }
             }
             b"PLTE" => {
-                plte = body.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+                plte = body.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
             }
             b"tRNS" => trns = body.to_vec(),
             b"IDAT" => {
@@ -268,13 +268,13 @@ pub fn png_decode(data: &[u8], max_pixels: u64) -> Result<(u32, u32, Vec<u8>), D
         return Err(Malformed);
     }
     let bits_per_px = channels as usize * depth as usize;
-    let stride = (w as usize * bits_per_px + 7) / 8;
+    let stride = (w as usize * bits_per_px).div_ceil(8);
     let raw_len = (stride + 1) * h as usize;
     let raw = zlib_inflate(&idat, raw_len).ok_or(Malformed)?;
     if raw.len() != raw_len {
         return Err(Malformed);
     }
-    let bpp = ((bits_per_px + 7) / 8).max(1);
+    let bpp = bits_per_px.div_ceil(8).max(1);
     // unfilter in place into `pix` (rows without the filter byte)
     let mut pix = vec![0u8; stride * h as usize];
     for y in 0..h as usize {
@@ -573,6 +573,7 @@ pub fn sixel_decode(data: &[u8], transparent_bg: bool, bg: u32, max_pixels: u64)
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn paint(px: &mut [u32], w: u32, h: u32, x: u32, band: u32, bits: u8, repeat: u32, color: u32) {
     if bits == 0 {
         return;

@@ -235,7 +235,7 @@ impl Screen {
             sh = img.height;
         }
         let (xo, yo) = (ctl.xoff.min(cw - 1), ctl.yoff.min(ch - 1));
-        let span = |px: u32, cell: u32| ((px + cell - 1) / cell).max(1);
+        let span = |px: u32, cell: u32| px.div_ceil(cell).max(1);
         let (mut cols, mut rows) = (ctl.cols as usize, ctl.rows as usize);
         let derived = cols == 0 && rows == 0;
         if cols == 0 && rows == 0 {
@@ -446,7 +446,7 @@ impl Screen {
                     Ok((w, h, raw))
                 } else {
                     let mut out = Vec::with_capacity(w as usize * h as usize * 4);
-                    for px in raw.chunks_exact(3) {
+                    for px in raw.as_chunks::<3>().0 {
                         out.extend_from_slice(&[px[0], px[1], px[2], 255]);
                     }
                     Ok((w, h, out))
@@ -476,6 +476,7 @@ impl Screen {
         };
         // a re-sent image replaces the pixels behind its existing placements
         let a = self.use_alt as usize;
+        #[allow(clippy::needless_range_loop)]
         for alt in 0..2 {
             for p in self.placements[alt].iter_mut().filter(|p| p.image.id == id) {
                 p.image = img.clone();

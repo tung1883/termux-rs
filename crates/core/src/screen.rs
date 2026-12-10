@@ -137,7 +137,7 @@ fn cluster_trigger(u: u32) -> bool {
     match TRIGGER_BLOCKS[hi] {
         0 => false,
         1 => true,
-        2 => u <= 0x1F1FF && u >= 0x1F1E6,
+        2 => (0x1F1E6..=0x1F1FF).contains(&u),
         4 => is_prepend(u),
         _ => u >= 0x1F3FB,
     }
@@ -296,7 +296,7 @@ impl Screen {
             clipboard: None,
             responses: Vec::new(),
             cursor_style: 0,
-            charsets: [b'B', b'B'],
+            charsets: *b"BB",
             gl: 0,
             last_char: None,
             join_pending: false,
@@ -1615,7 +1615,7 @@ impl Perform for Screen {
                 self.cur.pending_wrap = false;
             }
             0x09 => self.tab_forward(1),
-            0x0A | 0x0B | 0x0C => {
+            0x0A..=0x0C => {
                 self.index();
                 if self.has(mode::LNM) {
                     self.cur.col = 0;
@@ -1718,7 +1718,7 @@ impl Perform for Screen {
             ([], b'b') => {
                 if let Some(c) = self.last_char {
                     let n = a(0).min(65535);
-                    let s: String = core::iter::repeat(c).take(n).collect();
+                    let s: String = std::iter::repeat_n(c, n).collect();
                     Perform::print(self, &s);
                 }
             }
@@ -1900,7 +1900,7 @@ impl Perform for Screen {
             b"8" => {
                 // OSC 8 ; params ; URI   (empty URI ends the link)
                 let text = String::from_utf8_lossy(rest).into_owned();
-                let uri = text.splitn(2, ';').nth(1).unwrap_or("");
+                let uri = text.split_once(';').map(|x| x.1).unwrap_or("");
                 self.set_link(uri);
             }
             _ => {}

@@ -290,12 +290,11 @@ impl Parser {
                     have = false;
                 }
                 0x40..=0x7E => {
-                    if have || len > 0 {
-                        if len < MAX_PARAMS {
+                    if (have || len > 0)
+                        && len < MAX_PARAMS {
                             vals[len] = cur as u16;
                             len += 1;
                         }
-                    }
                     self.params.vals = vals;
                     self.params.len = len as u8;
                     if b == b'm' && self.inter_len == 0 {

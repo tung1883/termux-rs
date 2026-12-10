@@ -261,6 +261,7 @@ impl Grid {
         let dropped = start.saturating_sub(scrollback);
         let mut g = Grid::new(cols, screen_rows, scrollback);
         g.len = (start - dropped) + screen_rows;
+        #[allow(clippy::needless_range_loop)]
         for idx in dropped..(start + screen_rows).min(out.len()) {
             let j = idx - dropped;
             let (cells, wrapped) = &out[idx];

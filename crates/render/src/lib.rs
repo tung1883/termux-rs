@@ -723,6 +723,7 @@ impl InstanceBuffer {
                 }
             }
         }
+        #[allow(clippy::needless_range_loop)]
         for r in 0..st.rows {
             if want[r] {
                 self.build_row(st, r, cursor_row, cx);
@@ -877,7 +878,7 @@ pub fn rasterize_cpu_with_images(buf: &InstanceBuffer, atlas: &Atlas, fonts: &Fo
     let quads = images::image_quads(placements, cw as f32, ch as f32, 0.0);
     let below = images::has_below_text(&quads);
     if below {
-        for px in out.chunks_exact_mut(4) {
+        for px in out.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&default_bg.to_le_bytes());
         }
         images::composite_cpu(out, w, h, &quads, true);

@@ -191,7 +191,7 @@ pub fn char_width(c: char) -> u8 {
             return 2;
         }
     } else if u >= 0x1F1E6 {
-        if u <= 0x1F1FF || (u >= 0x1F300 && u <= 0x1F64F && is_emoji_presentation_block(u)) {
+        if u <= 0x1F1FF || ((0x1F300..=0x1F64F).contains(&u) && is_emoji_presentation_block(u)) {
             return 2;
         }
     } else if (0xAC00..=0xD7A3).contains(&u) {
