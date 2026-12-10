@@ -25,6 +25,12 @@ fuzz_target!(|data: &[u8]| {
     for r in 0..t.screen.rows() {
         let _ = t.screen.row_text(r);
     }
+    let mut v = Vec::new();
+    t.screen.placement_views(0, &mut v);
+    for p in &v {
+        assert!(p.image.rgba.len() == p.image.width as usize * p.image.height as usize * 4);
+    }
+    let _ = t.screen.kitty_keyboard_flags();
     let _ = t.screen.transcript_text();
     let _ = t.screen.text_range(0, -(t.screen.transcript_rows() as i32), t.screen.cols() as i32, t.screen.rows() as i32);
 });

@@ -20,3 +20,9 @@ bench = false
 
 [workspace]
 members = ["."]
+
+[[bin]]
+name = "graphics"
+path = "fuzz_targets/graphics.rs"
+test = false
+doc = false
