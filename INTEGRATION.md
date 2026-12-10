@@ -34,7 +34,7 @@ setSelection(x1,y1,x2,y2), setFont(path, px).
 3. Text extraction for selection/transcript (wide chars, wrapped-line joining).
 4. Palette from Java `TerminalColors`; OSC 4/10/11/104-112 set/query.
 5. Scroll counter and auto-scroll semantics expected by `TerminalView`.
-6. Cursor shape/blink; sixel is dropped (documented regression).
+6. Cursor shape/blink. Sixel was dropped from the Java side at first and has since been re-implemented in the Rust core (plus the kitty graphics protocol).
 
 ## Test/deploy plan (no risk to the phone's real Termux)
 1. Build stock fork with Gradle, run on the x86_64 API 28 emulator (`avd termux_test`), confirm bootstrap works.

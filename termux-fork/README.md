@@ -16,11 +16,13 @@ Build
 
 Added since first cut: OSC 4/10/11/12 set + query and 104/110-112 resets, cursor shapes (DECSCUSR) and blink, theme reload sync.
 
+Kitty keyboard protocol: `TerminalView` routes key events through `RustCore.encodeKey` while the application has enabled any kitty flag; legacy encoding otherwise.
+
 Latency probe: `RustCore.LATENCY_PROBE` (compile-time, default false) logs key-write/echo/frame timestamps;
 `stock-latency-probe.patch` adds the equivalent to unmodified Termux; `bench/scripts/latency.py` summarises logcat.
 
 Known regressions vs stock
-- no sixel/images; no font fallback
+- images: sixel and the kitty graphics protocol are now supported by the Rust core and renderer (see bench/results/features-round3.md); Termux's old Java sixel path stays removed
   or complex shaping (box-drawing/CJK need the font to contain them); transcript/selection use simplified joining.
 - the Rust cursor ignores DECSCUSR blink variants (blink follows Termux's terminal-cursor-blink-rate setting).
 - eglChooseConfig falls back to the ES2 bit; requires GLES 3.0 (emulator needs `-feature GLESDynamicVersion -gpu host`).

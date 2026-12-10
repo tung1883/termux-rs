@@ -24,7 +24,7 @@ All measurements and their caveats: `bench/results/phase0-2-baseline.md`, `bench
 - **Licence**: MIT OR Apache-2.0 for termux-rs; the Termux fork patch derives from GPLv3 Termux code, so the combined APK is GPLv3 (`termux-fork/README.md`).
 
 ## Known limits
-No colour emoji, no complex-script shaping, no sixel, no DECDHL/VT52, no real DECCOLM resize, selection text joining follows wrapped-line flags only,
+No colour-emoji glyphs (clusters are modelled and positioned correctly, but drawn with the monochrome base glyph), no complex-script shaping, no DECDHL/VT52, no kitty unicode placeholders / animation frames, kitty file/shm transmission is refused by default, DECCOLM only resizes when the host asks for it (`take_resize_request` / `deccolm_resize`), selection text joining follows wrapped-line flags only,
 cursor blink variants of DECSCUSR are ignored (blink follows the Termux setting), on-screen latency is bounded by Android's compositor (see LATENCY.md).
 
 ## Open decisions (need the owner)
