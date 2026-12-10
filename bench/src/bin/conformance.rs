@@ -11,6 +11,9 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::Processor;
 use termux_core::screen::Terminal;
+#[cfg(feature = "ghostty")]
+#[path = "../ghostty.rs"]
+mod ghostty;
 
 struct Size {
     cols: usize,
@@ -109,6 +112,10 @@ fn main() {
         let mut oracle = Term::new(Config::default(), &Size { cols, rows }, Quiet);
         let mut parser: Processor = Processor::new();
         let mut ours = Terminal::new(cols, rows, 10_000);
+        #[cfg(feature = "ghostty")]
+        let mut gh = ghostty::Ghostty::new(cols, rows);
+        #[cfg(feature = "ghostty")]
+        let (mut gh_vs_oracle, mut gh_vs_ours) = (0usize, 0usize);
         let (mut first_bad, mut bad_chunks, mut chunks) = (None, 0usize, 0usize);
         let mut first_detail = String::new();
         let mut ours_chunks = ours_data.chunks(chunk);
@@ -119,6 +126,27 @@ fn main() {
             }
             chunks += 1;
             let (o, u) = (oracle_snapshot(&oracle, rows, cols), ours_snapshot(&ours));
+            #[cfg(feature = "ghostty")]
+            {
+                gh.feed(c);
+                let g = Snapshot { rows: gh.rows_text(), cursor: gh.cursor() };
+                if !diff_rows(&o, &g).is_empty() || o.cursor != g.cursor {
+                    gh_vs_oracle += 1;
+                }
+                if !diff_rows(&u, &g).is_empty() || u.cursor != g.cursor {
+                    if gh_vs_ours == 0 {
+                        println!("    [ghostty vs ours] first divergence at byte {}:", idx * chunk);
+                        for r in diff_rows(&u, &g).into_iter().take(3) {
+                            println!("       row {r:2}: ours   =[{}]
+                ghostty=[{}]", u.rows[r], g.rows[r]);
+                        }
+                        if u.cursor != g.cursor {
+                            println!("       cursor: ours={:?} ghostty={:?}", u.cursor, g.cursor);
+                        }
+                    }
+                    gh_vs_ours += 1;
+                }
+            }
             let bad_rows = diff_rows(&o, &u);
             if !bad_rows.is_empty() || o.cursor != u.cursor {
                 bad_chunks += 1;
@@ -151,6 +179,8 @@ fn main() {
             final_bad,
             if cursor_ok { "same" } else { "differs" }
         );
+        #[cfg(feature = "ghostty")]
+        println!("{:18} ghostty vs alacritty: {} diverging chunks, ghostty vs ours: {}", "", gh_vs_oracle, gh_vs_ours);
         if !ok {
             println!("  first divergence at byte {}:\n{}", first_bad.unwrap(), first_detail.trim_end_matches('\n'));
         }

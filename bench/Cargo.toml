@@ -1,16 +1,19 @@
 [package]
 name = "termux-bench"
+build = "build.rs"
 version = "0.0.0"
 edition = "2021"
 publish = false
 
 [dependencies]
 termux-core = { path = "../crates/core" }
+termux-session = { path = "../crates/session" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 alacritty_terminal = "0.25"
 
 [features]
+ghostty = []
 force-scalar = ["termux-core/force-scalar"]
 
 [[bin]]
@@ -28,3 +31,11 @@ path = "src/bin/fb_probe.rs"
 [[bin]]
 name = "conformance"
 path = "src/bin/conformance.rs"
+
+[[bin]]
+name = "sync_check"
+path = "src/bin/sync_check.rs"
+
+[[bin]]
+name = "cluster_diff"
+path = "src/bin/cluster_diff.rs"
