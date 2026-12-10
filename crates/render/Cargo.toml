@@ -1,0 +1,13 @@
+[package]
+name = "termux-render"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+termux-core = { path = "../core" }
+termux-session = { path = "../session" }
+fontdue = "0.9"
+
+[dev-dependencies]
+png = "0.17"

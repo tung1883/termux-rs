@@ -1,0 +1,678 @@
+//! Renderer core: font metrics, glyph atlas, per-cell instance buffer built from a [`Staging`]
+//! snapshot (dirty rows only), and a CPU reference rasterizer used for golden-image tests and
+//! as a fallback. The GL backend consumes exactly the same `Instance` buffer.
+
+pub mod boxdraw;
+
+use fontdue::{Font, FontSettings};
+use std::collections::HashMap;
+use termux_core::cell::{attr, flags, Cell, Color, Style, GRAPHEME_BIT};
+use termux_core::screen::mode;
+use termux_session::Staging;
+
+// ---- colours -------------------------------------------------------------------------------
+
+pub type Rgba = u32; // r | g<<8 | b<<16 | a<<24
+
+pub fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+    r as u32 | (g as u32) << 8 | (b as u32) << 16 | 0xFF00_0000
+}
+
+pub struct Palette {
+    /// full 256-entry override (e.g. from Termux's colors.properties); None = built-in cube/grays
+    pub table: Option<Box<[Rgba; 256]>>,
+    pub ansi: [Rgba; 16],
+    pub fg: Rgba,
+    pub bg: Rgba,
+    pub cursor: Rgba,
+}
+impl Default for Palette {
+    fn default() -> Self {
+        Palette {
+            table: None,
+            ansi: [
+                rgb(0x1d, 0x1f, 0x21), rgb(0xcc, 0x66, 0x66), rgb(0xb5, 0xbd, 0x68), rgb(0xf0, 0xc6, 0x74),
+                rgb(0x81, 0xa2, 0xbe), rgb(0xb2, 0x94, 0xbb), rgb(0x8a, 0xbe, 0xb7), rgb(0xc5, 0xc8, 0xc6),
+                rgb(0x96, 0x98, 0x96), rgb(0xde, 0x93, 0x5f), rgb(0xa3, 0xbe, 0x8c), rgb(0xff, 0xe0, 0x8a),
+                rgb(0x9c, 0xc2, 0xe8), rgb(0xd1, 0xb3, 0xdc), rgb(0xa8, 0xdc, 0xd5), rgb(0xff, 0xff, 0xff),
+            ],
+            fg: rgb(0xc5, 0xc8, 0xc6),
+            bg: rgb(0x1d, 0x1f, 0x21),
+            cursor: rgb(0xc5, 0xc8, 0xc6),
+        }
+    }
+}
+impl Palette {
+    /// Load Termux's `int[259]` ARGB palette (256 indexed + fg, bg, cursor).
+    pub fn set_from_argb(&mut self, argb: &[i32]) {
+        let conv = |c: i32| -> Rgba { let c = c as u32; ((c >> 16) & 0xFF) | (c & 0xFF00) | ((c & 0xFF) << 16) | 0xFF00_0000 };
+        if argb.len() >= 256 {
+            let mut t = Box::new([0u32; 256]);
+            for i in 0..256 {
+                t[i] = conv(argb[i]);
+            }
+            self.table = Some(t);
+        }
+        if argb.len() >= 259 {
+            self.fg = conv(argb[256]);
+            self.bg = conv(argb[257]);
+            self.cursor = conv(argb[258]);
+        }
+    }
+    pub fn indexed(&self, i: u8) -> Rgba {
+        if let Some(t) = &self.table {
+            return t[i as usize];
+        }
+        match i {
+            0..=15 => self.ansi[i as usize],
+            16..=231 => {
+                let n = i - 16;
+                let c = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
+                rgb(c(n / 36), c((n / 6) % 6), c(n % 6))
+            }
+            _ => {
+                let v = 8 + 10 * (i - 232);
+                rgb(v, v, v)
+            }
+        }
+    }
+    pub fn resolve(&self, c: Color, default: Rgba) -> Rgba {
+        match c.0 >> 24 {
+            1 => self.indexed(c.0 as u8),
+            2 => rgb((c.0 >> 16) as u8, (c.0 >> 8) as u8, c.0 as u8),
+            _ => default,
+        }
+    }
+}
+
+fn blend(a: Rgba, b: Rgba, t: u32) -> Rgba {
+    // t in 0..=255: result = a*(255-t) + b*t
+    let mix = |sa: u32, sb: u32| ((sa * (255 - t) + sb * t) / 255) as u8;
+    rgb(
+        mix(a & 0xFF, b & 0xFF),
+        mix((a >> 8) & 0xFF, (b >> 8) & 0xFF),
+        mix((a >> 16) & 0xFF, (b >> 16) & 0xFF),
+    )
+}
+
+// ---- fonts + atlas -------------------------------------------------------------------------
+
+pub struct FontSet {
+    pub regular: Font,
+    pub bold: Option<Font>,
+    pub px: f32,
+    pub cell_w: u32,
+    pub cell_h: u32,
+    pub ascent: i32,
+    /// fractional cell width used by GPU backends
+    pub cell_wf: f32,
+    /// y offset (px) of the grid's first row from the top of the surface
+    pub origin_y: f32,
+    /// lazily loaded fallback fonts, tried in order for characters the primary font lacks
+    pub fallbacks: Vec<Fallback>,
+}
+
+pub struct Fallback {
+    pub path: String,
+    pub collection_index: u32,
+    font: std::sync::OnceLock<Option<Font>>,
+}
+
+impl Fallback {
+    /// address of the loaded font (diagnostics only)
+    pub fn loaded_ptr(&self) -> Option<usize> {
+        self.font.get().and_then(|o| o.as_ref()).map(|f| f as *const Font as usize)
+    }
+    fn get(&self) -> Option<&Font> {
+        self.font
+            .get_or_init(|| {
+                let data = std::fs::read(&self.path).ok()?;
+                Font::from_bytes(data, FontSettings { collection_index: self.collection_index, ..FontSettings::default() }).ok()
+            })
+            .as_ref()
+    }
+}
+
+impl FontSet {
+    pub fn new(regular: &[u8], bold: Option<&[u8]>, px: f32) -> Result<FontSet, &'static str> {
+        let regular = Font::from_bytes(regular, FontSettings::default())?;
+        let bold = match bold {
+            Some(b) => Some(Font::from_bytes(b, FontSettings::default())?),
+            None => None,
+        };
+        let lm = regular.horizontal_line_metrics(px).ok_or("no line metrics")?;
+        let adv = regular.metrics('M', px).advance_width;
+        Ok(FontSet {
+            cell_wf: adv.round().max(1.0),
+            origin_y: 0.0,
+            fallbacks: Vec::new(),
+            cell_w: adv.round().max(1.0) as u32,
+            cell_h: (lm.ascent - lm.descent + lm.line_gap).ceil().max(1.0) as u32,
+            ascent: lm.ascent.round() as i32,
+            regular,
+            bold,
+            px,
+        })
+    }
+    /// Override layout metrics so the GPU grid matches an external layout engine exactly.
+    pub fn with_metrics(mut self, cell_wf: f32, cell_h: u32, baseline_from_top: i32, origin_y: f32) -> FontSet {
+        self.cell_wf = cell_wf;
+        self.cell_w = cell_wf.round().max(1.0) as u32;
+        self.cell_h = cell_h.max(1);
+        self.ascent = baseline_from_top;
+        self.origin_y = origin_y;
+        self
+    }
+    pub fn add_fallback(&mut self, path: &str, collection_index: u32) {
+        self.fallbacks.push(Fallback { path: path.to_string(), collection_index, font: std::sync::OnceLock::new() });
+    }
+
+    /// Append the fonts found on this system (Android/Linux/Windows) as fallbacks. Nothing is read until a glyph is missing.
+    pub fn with_system_fallbacks(mut self) -> FontSet {
+        let candidates: [(&str, u32); 17] = [
+            ("/system/fonts/Roboto-Regular.ttf", 0),
+            ("/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf", 0),
+            ("/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf", 0),
+            // TrueType (glyf) CJK first: fontdue renders those correctly; the CFF-based Noto CJK is the last resort
+            ("/system/fonts/SECCJK-Regular.ttc", 0),
+            ("/system/fonts/SamsungKorean-Regular.ttf", 0),
+            ("/system/fonts/SECCJK-Regular-Extra.ttf", 0),
+            ("/system/fonts/NotoSansCJK-Regular.ttc", 0),
+            ("/system/fonts/NotoSansThai-Regular.ttf", 0),
+            ("/system/fonts/NotoSansDevanagari-VF.ttf", 0),
+            ("/system/fonts/NotoNaskhArabic-Regular.ttf", 0),
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 0),
+            ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
+            ("C:/Windows/Fonts/seguisym.ttf", 0),
+            ("C:/Windows/Fonts/msgothic.ttc", 0),
+            ("C:/Windows/Fonts/segoeui.ttf", 0),
+            ("C:/Windows/Fonts/malgun.ttf", 0),
+            ("C:/Windows/Fonts/arial.ttf", 0),
+        ];
+        for (path, idx) in candidates {
+            if std::path::Path::new(path).exists() {
+                self.add_fallback(path, idx);
+            }
+        }
+        self
+    }
+
+    /// The font that will draw `ch`: primary (or bold) if it has the glyph, else the first fallback that does.
+    pub fn font_for(&self, ch: char, bold: bool) -> &Font {
+        let primary = if bold { self.bold.as_ref().unwrap_or(&self.regular) } else { &self.regular };
+        if ch.is_ascii() || primary.lookup_glyph_index(ch) != 0 {
+            return primary;
+        }
+        for fb in &self.fallbacks {
+            if let Some(f) = fb.get() {
+                if f.lookup_glyph_index(ch) != 0 {
+                    return f;
+                }
+            }
+        }
+        primary
+    }
+
+    pub fn from_files(regular: &str, bold: Option<&str>, px: f32) -> Result<FontSet, String> {
+        let r = std::fs::read(regular).map_err(|e| format!("{regular}: {e}"))?;
+        let b = bold.and_then(|p| std::fs::read(p).ok());
+        FontSet::new(&r, b.as_deref(), px).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Glyph {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    /// pixel offset of the bitmap's top-left from the cell's top-left
+    pub ox: i16,
+    pub oy: i16,
+}
+
+pub struct Atlas {
+    pub w: u32,
+    pub h: u32,
+    pub data: Vec<u8>, // R8 coverage
+    map: HashMap<(char, u8), Glyph>,
+    shelf_y: u32,
+    shelf_h: u32,
+    cur_x: u32,
+    /// bumped when the atlas is reset; consumers must rebuild all instances
+    pub generation: u32,
+    /// bytes of `data` changed since last `take_dirty`
+    pub dirty: bool,
+    pub misses: u64,
+}
+
+impl Atlas {
+    pub fn new(size: u32) -> Atlas {
+        Atlas { w: size, h: size, data: vec![0; (size * size) as usize], map: HashMap::new(), shelf_y: 0, shelf_h: 0, cur_x: 0, generation: 0, dirty: true, misses: 0 }
+    }
+    fn reset(&mut self) {
+        self.data.fill(0);
+        self.map.clear();
+        self.shelf_y = 0;
+        self.shelf_h = 0;
+        self.cur_x = 0;
+        self.generation += 1;
+        self.dirty = true;
+    }
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Shelf-pack a `gw` x `gh` bitmap; returns its top-left. Resets the atlas (bumping `generation`) when full.
+    fn place(&mut self, bitmap: &[u8], gw: u32, gh: u32) -> (u32, u32) {
+        if self.cur_x + gw + 1 > self.w {
+            self.shelf_y += self.shelf_h + 1;
+            self.shelf_h = 0;
+            self.cur_x = 0;
+        }
+        if self.shelf_y + gh + 1 > self.h {
+            self.reset();
+        }
+        let (x, y) = (self.cur_x, self.shelf_y);
+        for row in 0..gh {
+            let dst = ((y + row) * self.w + x) as usize;
+            self.data[dst..dst + gw as usize].copy_from_slice(&bitmap[(row * gw) as usize..((row + 1) * gw) as usize]);
+        }
+        self.cur_x += gw + 1;
+        self.shelf_h = self.shelf_h.max(gh);
+        self.dirty = true;
+        (x, y)
+    }
+
+    pub fn glyph(&mut self, fonts: &FontSet, ch: char, bold: bool, italic: bool) -> Glyph {
+        let key = (ch, bold as u8 | (italic as u8) << 1);
+        if let Some(g) = self.map.get(&key) {
+            return *g;
+        }
+        self.misses += 1;
+        let mut g = Glyph::default();
+        // box drawing / blocks / powerline: exact cell-size procedural bitmaps (no seams between cells)
+        let (cw, chh) = (fonts.cell_wf.ceil() as usize, fonts.cell_h as usize);
+        if let Some(bm) = boxdraw::render(ch, cw, chh) {
+            let (x, y) = self.place(&bm, cw as u32, chh as u32);
+            g = Glyph { x: x as u16, y: y as u16, w: cw as u16, h: chh as u16, ox: 0, oy: 0 };
+            self.map.insert(key, g);
+            return g;
+        }
+        let font = fonts.font_for(ch, bold);
+        let (m, mut bitmap) = font.rasterize(ch, fonts.px);
+        let (mut gw, gh) = (m.width as u32, m.height as u32);
+        let mut extra_left = 0i32;
+        // synthetic styles when the style has no real font: bold thickens the strokes, italic shears the glyph
+        if gw > 0 && gh > 0 && bold && fonts.bold.is_none() {
+            let (nb, nw) = embolden(&bitmap, gw as usize, gh as usize, ((fonts.px / 14.0).round() as usize).max(1));
+            bitmap = nb;
+            gw = nw as u32;
+        }
+        if gw > 0 && gh > 0 && italic {
+            let (nb, nw, left) = shear(&bitmap, gw as usize, gh as usize, 0.22);
+            bitmap = nb;
+            gw = nw as u32;
+            extra_left = left;
+        }
+        if gw > 0 && gh > 0 {
+            let (x, y) = self.place(&bitmap, gw, gh);
+            let mut ox = m.xmin + extra_left;
+            // double-width characters: centre the glyph in the two cells when it is narrower
+            if termux_core::cell::char_width(ch) == 2 {
+                let extra = (2.0 * fonts.cell_wf - m.advance_width) / 2.0;
+                if extra > 0.0 {
+                    ox += extra.round() as i32;
+                }
+            }
+            g = Glyph { x: x as u16, y: y as u16, w: gw as u16, h: gh as u16, ox: ox as i16, oy: (fonts.ascent - (m.ymin + m.height as i32)) as i16 };
+        }
+        self.map.insert(key, g);
+        g
+    }
+}
+
+/// Horizontal dilation by `amount` px (synthetic bold). Returns (bitmap, new width).
+fn embolden(src: &[u8], w: usize, h: usize, amount: usize) -> (Vec<u8>, usize) {
+    let nw = w + amount;
+    let mut out = vec![0u8; nw * h];
+    for y in 0..h {
+        for x in 0..w {
+            let v = src[y * w + x];
+            if v == 0 {
+                continue;
+            }
+            for d in 0..=amount {
+                let o = &mut out[y * nw + x + d];
+                *o = (*o).max(v);
+            }
+        }
+    }
+    (out, nw)
+}
+
+/// Shear the glyph to the right towards the top (synthetic italic). Returns (bitmap, new width, left bearing shift).
+fn shear(src: &[u8], w: usize, h: usize, slant: f32) -> (Vec<u8>, usize, i32) {
+    let max_shift = ((h as f32) * slant).ceil() as usize;
+    let nw = w + max_shift;
+    let mut out = vec![0u8; nw * h];
+    for y in 0..h {
+        // rows near the top move right; the baseline region stays put
+        let shift = (((h - 1 - y) as f32) * slant * 0.5).round() as usize;
+        let shift = shift.min(max_shift);
+        for x in 0..w {
+            out[y * nw + x + shift] = src[y * w + x];
+        }
+    }
+    (out, nw, -((max_shift / 2) as i32))
+}
+
+// ---- instances -----------------------------------------------------------------------------
+
+pub mod iflags {
+    pub const UNDERLINE: u32 = 1;
+    pub const STRIKE: u32 = 2;
+    pub const WIDE: u32 = 4;
+    pub const DBL_UNDERLINE: u32 = 8;
+    pub const CURSOR: u32 = 16;
+    pub const SELECTED: u32 = 32;
+    pub const CURSOR_UNDERLINE: u32 = 64;
+    pub const CURSOR_BAR: u32 = 128;
+    /// right half of a double-width character: covered by the head instance, must not be drawn by GPU backends
+    pub const TAIL: u32 = 256;
+}
+
+/// One per cell (28 bytes). The GL backend uploads this array as-is for dirty rows.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Instance {
+    pub col: u16,
+    pub row: u16,
+    pub gx: u16,
+    pub gy: u16,
+    pub gw: u16,
+    pub gh: u16,
+    pub ox: i16,
+    pub oy: i16,
+    pub fg: Rgba,
+    pub bg: Rgba,
+    pub flags: u32,
+}
+const _: () = assert!(core::mem::size_of::<Instance>() == 28);
+
+pub struct InstanceBuffer {
+    pub cols: usize,
+    pub rows: usize,
+    pub instances: Vec<Instance>,
+    atlas_gen: u32,
+    last_cursor_row: Option<usize>,
+    last_selection: Option<(i32, i32, i32, i32)>,
+    last_top: i32,
+    last_palette_gen: u32,
+    last_cursor_on: bool,
+    /// rows rebuilt by the last `update` (what the GPU needs to re-upload)
+    pub updated_rows: Vec<usize>,
+}
+
+impl Default for InstanceBuffer {
+    fn default() -> Self {
+        InstanceBuffer { cols: 0, rows: 0, instances: Vec::new(), atlas_gen: u32::MAX, last_cursor_row: None, last_selection: None, last_top: 0, last_palette_gen: u32::MAX, last_cursor_on: true, updated_rows: Vec::new() }
+    }
+}
+
+pub struct RenderCtx<'a> {
+    pub fonts: &'a FontSet,
+    pub atlas: &'a mut Atlas,
+    pub palette: &'a Palette,
+    pub cursor_blink_on: bool,
+}
+
+impl InstanceBuffer {
+    /// Rebuild only rows that changed in `st` (plus cursor rows / all after atlas reset or resize).
+    pub fn update(&mut self, st: &Staging, cx: &mut RenderCtx) {
+        self.updated_rows.clear();
+        let mut full = false;
+        if self.cols != st.cols || self.rows != st.rows {
+            self.cols = st.cols;
+            self.rows = st.rows;
+            self.instances.clear();
+            self.instances.resize(st.cols * st.rows, Instance::default());
+            full = true;
+        }
+        if self.atlas_gen != cx.atlas.generation || self.last_palette_gen != st.palette_gen {
+            full = true;
+        }
+        let cursor_row = if st.top_row == 0 && st.modes & mode::CURSOR_VISIBLE != 0 && st.cursor.row < st.rows { Some(st.cursor.row) } else { None };
+        let mut want = vec![false; st.rows];
+        if full {
+            want.fill(true);
+        } else {
+            for &r in &st.dirty_rows {
+                want[r] = true;
+            }
+            if let Some(r) = cursor_row {
+                want[r] = true;
+            }
+            if let Some(r) = self.last_cursor_row {
+                if r < st.rows {
+                    want[r] = true;
+                }
+            }
+            // rows touched by the old or new selection (external rows -> viewport rows)
+            for sel in [self.last_selection, st.selection].into_iter().flatten() {
+                for y in sel.1.min(sel.3)..=sel.1.max(sel.3) {
+                    let vr = y - st.top_row;
+                    if vr >= 0 && (vr as usize) < st.rows {
+                        want[vr as usize] = true;
+                    }
+                }
+            }
+            if self.last_selection != st.selection || self.last_top != st.top_row {
+                // a scroll or selection change can alter any row's highlight
+                if self.last_top != st.top_row {
+                    want.fill(true);
+                }
+            }
+        }
+        for r in 0..st.rows {
+            if want[r] {
+                self.build_row(st, r, cursor_row, cx);
+                self.updated_rows.push(r);
+            }
+        }
+        self.atlas_gen = cx.atlas.generation;
+        self.last_cursor_row = cursor_row;
+        self.last_selection = st.selection;
+        self.last_top = st.top_row;
+        self.last_palette_gen = st.palette_gen;
+        self.last_cursor_on = cx.cursor_blink_on;
+    }
+
+    fn build_row(&mut self, st: &Staging, r: usize, cursor_row: Option<usize>, cx: &mut RenderCtx) {
+        let cols = st.cols;
+        for c in 0..cols {
+            let cell = st.cells[r * cols + c];
+            let style = st.styles.get(cell.style as usize).copied().unwrap_or_default();
+            let is_cursor = cursor_row == Some(r) && st.cursor.col == c && cx.cursor_blink_on;
+            let selected = match st.selection {
+                Some((x1, y1, x2, y2)) => {
+                    let (x1, y1, x2, y2) = if (y1, x1) <= (y2, x2) { (x1, y1, x2, y2) } else { (x2, y2, x1, y1) };
+                    let y = r as i32 + st.top_row;
+                    y >= y1 && y <= y2 && {
+                        let a = if y == y1 { x1 } else { 0 };
+                        let b = if y == y2 { x2 } else { cols as i32 };
+                        (c as i32) >= a && (c as i32) <= b
+                    }
+                }
+                None => false,
+            };
+            let mut inst = make_instance(st, cell, style, r, c, is_cursor, cx);
+            if selected {
+                std::mem::swap(&mut inst.fg, &mut inst.bg);
+                inst.flags |= iflags::SELECTED;
+            }
+            self.instances[r * cols + c] = inst;
+        }
+    }
+}
+
+fn make_instance(st: &Staging, cell: Cell, style: Style, row: usize, col: usize, is_cursor: bool, cx: &mut RenderCtx) -> Instance {
+    let p = cx.palette;
+    let mut fg = p.resolve(style.fg, p.fg);
+    let mut bg = p.resolve(style.bg, p.bg);
+    if style.attrs & attr::INVERSE != 0 {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    if style.attrs & attr::DIM != 0 {
+        fg = blend(fg, bg, 110);
+    }
+    if style.attrs & attr::HIDDEN != 0 {
+        fg = bg;
+    }
+    let mut fl = 0;
+    if style.attrs & attr::UNDERLINE != 0 || style.link != 0 {
+        fl |= iflags::UNDERLINE; // hyperlinks are underlined so they are discoverable
+    }
+    if style.attrs & (attr::DBL_UNDERLINE | attr::CURLY_UNDERLINE) != 0 {
+        fl |= iflags::DBL_UNDERLINE;
+    }
+    if style.attrs & attr::STRIKE != 0 {
+        fl |= iflags::STRIKE;
+    }
+    if cell.flags & flags::WIDE != 0 {
+        fl |= iflags::WIDE;
+    }
+    if is_cursor {
+        // DECSCUSR: 3/4 underline, 5/6 bar, otherwise block (uses the palette's cursor colour)
+        match st.cursor_style {
+            3 | 4 => fl |= iflags::CURSOR | iflags::CURSOR_UNDERLINE,
+            5 | 6 => fl |= iflags::CURSOR | iflags::CURSOR_BAR,
+            _ => {
+                let text = bg;
+                bg = p.cursor;
+                fg = text;
+                fl |= iflags::CURSOR;
+            }
+        }
+    }
+    let mut inst = Instance { col: col as u16, row: row as u16, fg, bg, flags: fl, ..Default::default() };
+    if cell.flags & flags::WIDE_TAIL != 0 {
+        inst.flags |= iflags::TAIL;
+        return inst; // covered by the wide head's quad (span 2); GPU backends skip it
+    }
+    let ch = if cell.content == 0 {
+        None
+    } else if cell.content & GRAPHEME_BIT != 0 {
+        // render the base character; combining marks need shaping (not yet)
+        st.graphemes.get((cell.content & !GRAPHEME_BIT) as usize).and_then(|s| s.chars().next())
+    } else {
+        char::from_u32(cell.content)
+    };
+    if let Some(ch) = ch {
+        if ch != ' ' {
+            let g = cx.atlas.glyph(cx.fonts, ch, style.attrs & attr::BOLD != 0, style.attrs & attr::ITALIC != 0);
+            inst.gx = g.x;
+            inst.gy = g.y;
+            inst.gw = g.w;
+            inst.gh = g.h;
+            inst.ox = g.ox;
+            inst.oy = g.oy;
+        }
+    }
+    inst
+}
+
+// ---- CPU reference rasterizer --------------------------------------------------------------
+
+/// Draw instances into an RGBA8 image (width = cols*cell_w, height = rows*cell_h).
+pub fn rasterize_cpu(buf: &InstanceBuffer, atlas: &Atlas, fonts: &FontSet, out: &mut Vec<u8>) -> (u32, u32) {
+    let (cw, ch) = (fonts.cell_w as i32, fonts.cell_h as i32);
+    let (w, h) = (buf.cols as i32 * cw, buf.rows as i32 * ch);
+    out.resize((w * h * 4) as usize, 0);
+    let put = |out: &mut Vec<u8>, x: i32, y: i32, c: Rgba| {
+        if x >= 0 && y >= 0 && x < w && y < h {
+            let i = ((y * w + x) * 4) as usize;
+            out[i..i + 4].copy_from_slice(&c.to_le_bytes());
+        }
+    };
+    // pass 1: backgrounds (wide head paints 2 cells)
+    for ins in &buf.instances {
+        let (x0, y0) = (ins.col as i32 * cw, ins.row as i32 * ch);
+        let span = if ins.flags & iflags::WIDE != 0 { 2 } else { 1 };
+        for y in 0..ch {
+            for x in 0..cw * span {
+                put(out, x0 + x, y0 + y, ins.bg);
+            }
+        }
+    }
+    // pass 2: glyphs + decorations
+    for ins in &buf.instances {
+        let (x0, y0) = (ins.col as i32 * cw, ins.row as i32 * ch);
+        for gy in 0..ins.gh as i32 {
+            for gx in 0..ins.gw as i32 {
+                let a = atlas.data[((ins.gy as i32 + gy) as u32 * atlas.w + (ins.gx as i32 + gx) as u32) as usize] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let (px, py) = (x0 + ins.ox as i32 + gx, y0 + ins.oy as i32 + gy);
+                if px < 0 || py < 0 || px >= w || py >= h {
+                    continue;
+                }
+                let i = ((py * w + px) * 4) as usize;
+                let dst = u32::from_le_bytes([out[i], out[i + 1], out[i + 2], out[i + 3]]);
+                out[i..i + 4].copy_from_slice(&blend(dst, ins.fg, a).to_le_bytes());
+            }
+        }
+        let span = if ins.flags & iflags::WIDE != 0 { 2 } else { 1 };
+        if ins.flags & iflags::UNDERLINE != 0 {
+            for x in 0..cw * span {
+                put(out, x0 + x, y0 + ch - 2, ins.fg);
+            }
+        }
+        if ins.flags & iflags::DBL_UNDERLINE != 0 {
+            for x in 0..cw * span {
+                put(out, x0 + x, y0 + ch - 2, ins.fg);
+                put(out, x0 + x, y0 + ch - 4, ins.fg);
+            }
+        }
+        if ins.flags & iflags::STRIKE != 0 {
+            for x in 0..cw * span {
+                put(out, x0 + x, y0 + ch / 2, ins.fg);
+            }
+        }
+        if ins.flags & iflags::CURSOR_UNDERLINE != 0 {
+            for y in ch - ch / 4..ch {
+                for x in 0..cw {
+                    put(out, x0 + x, y0 + y, ins.fg);
+                }
+            }
+        }
+        if ins.flags & iflags::CURSOR_BAR != 0 {
+            for y in 0..ch {
+                for x in 0..cw / 4 {
+                    put(out, x0 + x, y0 + y, ins.fg);
+                }
+            }
+        }
+    }
+    (w as u32, h as u32)
+}
+
+/// First existing path from a list of common monospace fonts (desktop dev + Android).
+pub fn find_system_font() -> Option<(String, Option<String>)> {
+    let c: [(&str, Option<&str>); 4] = [
+        ("C:/Windows/Fonts/consola.ttf", Some("C:/Windows/Fonts/consolab.ttf")),
+        ("/system/fonts/DroidSansMono.ttf", None),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", Some("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf")),
+        ("/System/Library/Fonts/Menlo.ttc", None),
+    ];
+    for (r, b) in c {
+        if std::path::Path::new(r).exists() {
+            return Some((r.to_string(), b.map(String::from)));
+        }
+    }
+    None
+}
