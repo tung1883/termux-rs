@@ -1,0 +1,11 @@
+[package]
+name = "termux-session"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+termux-core = { path = "../core" }
+
+[target.'cfg(unix)'.dev-dependencies]
+termux-pty = { path = "../pty" }
