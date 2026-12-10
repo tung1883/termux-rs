@@ -1,8 +1,6 @@
 # Starter issues
 
-Small, well described tasks for people new to the project. Each file here is
-an issue that can be filed as it is: the first lines are its title and labels,
-the rest is the body.
+Small, well described tasks for people new to the project.
 
 **Pick one**, say so on the issue so nobody does it twice, and read
 [Contributing](../../CONTRIBUTING.md) and the
@@ -22,13 +20,4 @@ than an hour, ask on the issue.
 | [09-double-height-lines](09-double-height-lines.md) | DECDHL double-height and double-width lines | medium | Rust |
 | [10-complex-script-shaping](10-complex-script-shaping.md) | Shaping for Arabic and Indic scripts | large | Rust, text shaping |
 | [11-kitty-placeholders](11-kitty-placeholders.md) | Kitty graphics unicode placeholders | large | Rust |
-
-## Filing them
-
-When the repository has a GitHub remote, with the `gh` tool logged in:
-
-```sh
-.github/good-first-issues/file.sh
-```
-
-It creates the labels and one issue per file. Run it once.
+| [12-test-on-a-modern-phone](12-test-on-a-modern-phone.md) | Run the benchmarks on a newer phone and report | small | a recent arm64 phone |
