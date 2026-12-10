@@ -1,0 +1,22 @@
+target/
+bench/traces/*.bin
+
+# build outputs and regenerable artifacts
+android/build/
+crates/core/fuzz/corpus/
+crates/core/fuzz/artifacts/
+crates/core/fuzz/target/
+
+# raw measurement dumps (summaries are in bench/results/*.md)
+bench/results/*.log
+bench/results/*.sf.txt
+bench/results/cost-*/
+
+# device screenshots: keep a few key ones
+design/phone-*.png
+design/emu-*.png
+!design/phone-glyphs3.png
+!design/phone-vim.png
+!design/phone-htop.png
+!design/phone-tmux.png
+!design/phone-tools.png

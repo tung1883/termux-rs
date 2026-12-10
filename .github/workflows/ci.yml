@@ -1,0 +1,16 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - run: cargo test --workspace --exclude termux-android
+      - run: cargo clippy --workspace --exclude termux-android -- -D warnings
+      - name: parser throughput smoke (scalar vs SIMD)
+        run: |
+          cargo build --release -p termux-bench
+          ./target/release/gen ascii 32 /tmp/ascii.bin
+          ./target/release/replay /tmp/ascii.bin 64 5 screen
