@@ -3,6 +3,8 @@
 //! as a fallback. The GL backend consumes exactly the same `Instance` buffer.
 
 pub mod boxdraw;
+mod legacy;
+mod legacy_data;
 pub mod images;
 
 use fontdue::{Font, FontSettings};
@@ -98,7 +100,15 @@ fn blend(a: Rgba, b: Rgba, t: u32) -> Rgba {
 
 // ---- fonts + atlas -------------------------------------------------------------------------
 
+/// Draws colour glyphs (emoji) that the monochrome rasterizer cannot: the host renders `text` into a `w` x `h` box
+/// and returns premultiplied RGBA bytes (`w * h * 4`), or None when it cannot.
+pub trait ColorRaster: Send + Sync {
+    fn raster(&self, text: &str, w: u32, h: u32) -> Option<Vec<u8>>;
+}
+
 pub struct FontSet {
+    /// host colour-glyph renderer (Android: the platform's Canvas, which reads the colour emoji font)
+    pub color: Option<std::sync::Arc<dyn ColorRaster>>,
     pub regular: Font,
     pub bold: Option<Font>,
     pub px: f32,
@@ -163,6 +173,7 @@ impl FontSet {
         Ok(FontSet {
             cell_wf: adv.round().max(1.0),
             origin_y: 0.0,
+            color: None,
             fallbacks: Vec::new(),
             async_fallbacks: false,
             loader_started: std::sync::atomic::AtomicBool::new(false),
@@ -184,6 +195,10 @@ impl FontSet {
         self.cell_h = cell_h.max(1);
         self.ascent = baseline_from_top;
         self.origin_y = origin_y;
+        self
+    }
+    pub fn with_color_raster(mut self, c: std::sync::Arc<dyn ColorRaster>) -> FontSet {
+        self.color = Some(c);
         self
     }
     pub fn add_fallback(&mut self, path: &str, collection_index: u32) {
@@ -218,6 +233,17 @@ impl FontSet {
             }
         }
         self
+    }
+
+    /// Reuse the fallback fonts of `other` (already loaded or still loading). A new `FontSet` made for another pixel
+    /// size (pinch zoom) must not parse every system font again: the fonts do not depend on the size.
+    pub fn inherit_fallbacks(&mut self, other: &FontSet) {
+        self.fallbacks = other.fallbacks.clone();
+        self.color = other.color.clone();
+        self.async_fallbacks = other.async_fallbacks;
+        self.on_loaded = other.on_loaded.clone();
+        self.epoch = other.epoch.clone();
+        self.loader_started.store(other.loader_started.load(std::sync::atomic::Ordering::Acquire), std::sync::atomic::Ordering::Release);
     }
 
     /// Load fallbacks on a background thread (see `async_fallbacks`).
@@ -327,10 +353,36 @@ pub struct Glyph {
     pub oy: i16,
 }
 
+/// Side of the (square) colour glyph atlas in pixels.
+pub const COLOR_ATLAS: u32 = 1024;
+
+/// Does this cluster want the colour emoji font? Wide cells with a pictographic base, anything with VS16 (U+FE0F),
+/// regional-indicator pairs and keycaps. Text-presentation symbols stay monochrome.
+pub fn wants_color(text: &str, wide: bool) -> bool {
+    let mut it = text.chars();
+    let Some(first) = it.next() else { return false };
+    if text.contains('\u{FE0F}') {
+        return (first as u32) >= 0x23 && first != '\u{FE0E}';
+    }
+    let f = first as u32;
+    if (0x1F1E6..=0x1F1FF).contains(&f) {
+        return true;
+    }
+    wide && ((0x1F000..=0x1FAFF).contains(&f) || (0x2190..=0x2BFF).contains(&f) || (0x231A..=0x23FF).contains(&f))
+}
+
 pub struct Atlas {
     pub w: u32,
     pub h: u32,
     pub data: Vec<u8>, // R8 coverage
+    /// colour glyphs (RGBA premultiplied, `COLOR_ATLAS` wide); empty until the first colour glyph is drawn
+    pub cdata: Vec<u8>,
+    cmap: HashMap<String, Glyph>,
+    /// rows of `cdata` written since the last `take_color_dirty` (half-open); lets the GPU upload only that band
+    cdirty: std::cell::Cell<Option<(u32, u32)>>,
+    cshelf_y: u32,
+    cshelf_h: u32,
+    ccur_x: u32,
     map: HashMap<(char, u8), Glyph, termux_core::cell::FastBuild>,
     /// ASCII glyphs by (style variant, char): the hot path, no hashing
     ascii: Vec<Option<Glyph>>,
@@ -349,12 +401,18 @@ pub struct Atlas {
 
 impl Atlas {
     pub fn new(size: u32) -> Atlas {
-        Atlas { w: size, h: size, data: vec![0; (size * size) as usize], map: HashMap::default(), ascii: vec![None; 4 * 128], shelf_y: 0, shelf_h: 0, cur_x: 0, generation: 0, dirty: true, misses: 0, provisional: false, fonts_epoch: 0 }
+        Atlas { w: size, h: size, data: vec![0; (size * size) as usize], cdata: Vec::new(), cmap: HashMap::new(), cdirty: std::cell::Cell::new(None), cshelf_y: 0, cshelf_h: 0, ccur_x: 0, map: HashMap::default(), ascii: vec![None; 4 * 128], shelf_y: 0, shelf_h: 0, cur_x: 0, generation: 0, dirty: true, misses: 0, provisional: false, fonts_epoch: 0 }
     }
     fn reset(&mut self) {
         self.data.fill(0);
         self.map.clear();
         self.ascii.fill(None);
+        self.cmap.clear();
+        self.cdata.clear();
+        self.cdirty.set(None);
+        self.cshelf_y = 0;
+        self.cshelf_h = 0;
+        self.ccur_x = 0;
         self.shelf_y = 0;
         self.shelf_h = 0;
         self.cur_x = 0;
@@ -376,10 +434,60 @@ impl Atlas {
     }
 
     pub fn len(&self) -> usize {
-        self.map.len() + self.ascii.iter().filter(|g| g.is_some()).count()
+        self.map.len() + self.cmap.len() + self.ascii.iter().filter(|g| g.is_some()).count()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+    /// Rows (half-open) of `cdata` that changed since the last call; None when nothing did.
+    pub fn take_color_dirty(&self) -> Option<(u32, u32)> {
+        self.cdirty.take()
+    }
+    /// number of colour glyphs cached (changes when the colour texture needs a new upload)
+    pub fn color_len(&self) -> usize {
+        self.cmap.len()
+    }
+
+    /// Colour glyph for `text` in a box of `w` x `h` px (cached). None when the host cannot draw it.
+    pub fn color_glyph(&mut self, fonts: &FontSet, text: &str, w: u32, h: u32) -> Option<Glyph> {
+        if let Some(g) = self.cmap.get(text) {
+            return if g.w == 0 { None } else { Some(*g) };
+        }
+        self.misses += 1;
+        let raster = fonts.color.as_ref()?;
+        let bm = match raster.raster(text, w, h) {
+            Some(b) if b.len() == (w * h * 4) as usize => b,
+            _ => {
+                self.cmap.insert(text.to_string(), Glyph::default());
+                return None;
+            }
+        };
+        if self.cdata.is_empty() {
+            self.cdata = vec![0; (COLOR_ATLAS * COLOR_ATLAS * 4) as usize];
+        }
+        if self.ccur_x + w + 1 > COLOR_ATLAS {
+            self.cshelf_y += self.cshelf_h + 1;
+            self.cshelf_h = 0;
+            self.ccur_x = 0;
+        }
+        if self.cshelf_y + h + 1 > COLOR_ATLAS {
+            self.reset(); // every consumer rebuilds its instances (generation changed)
+            self.cdata = vec![0; (COLOR_ATLAS * COLOR_ATLAS * 4) as usize];
+        }
+        let (x, y) = (self.ccur_x, self.cshelf_y);
+        for row in 0..h {
+            let dst = (((y + row) * COLOR_ATLAS + x) * 4) as usize;
+            let src = (row * w * 4) as usize;
+            self.cdata[dst..dst + (w * 4) as usize].copy_from_slice(&bm[src..src + (w * 4) as usize]);
+        }
+        self.ccur_x += w + 1;
+        self.cshelf_h = self.cshelf_h.max(h);
+        self.dirty = true;
+        let band = self.cdirty.get().map_or((y, y + h), |(a, b)| (a.min(y), b.max(y + h)));
+        self.cdirty.set(Some(band));
+        let g = Glyph { x: x as u16, y: y as u16, w: w as u16, h: h as u16, ox: 0, oy: 0 };
+        self.cmap.insert(text.to_string(), g);
+        Some(g)
     }
 
     /// Shelf-pack a `gw` x `gh` bitmap; returns its top-left. Resets the atlas (bumping `generation`) when full.
@@ -518,6 +626,8 @@ pub mod iflags {
     pub const CURSOR_BAR: u32 = 128;
     /// right half of a double-width character: covered by the head instance, must not be drawn by GPU backends
     pub const TAIL: u32 = 256;
+    /// the glyph rect points into the colour atlas (RGBA, premultiplied) instead of the coverage atlas
+    pub const COLOR: u32 = 512;
 }
 
 /// One per cell (28 bytes). The GL backend uploads this array as-is for dirty rows.
@@ -704,6 +814,31 @@ fn make_instance(st: &Staging, cell: Cell, style: Style, row: usize, col: usize,
         inst.flags |= iflags::TAIL;
         return inst; // covered by the wide head's quad (span 2); GPU backends skip it
     }
+    // colour emoji: the host draws the whole cluster into the cell box (2 cells when wide)
+    if cx.fonts.color.is_some() && cell.content != 0 {
+        let wide = cell.flags & flags::WIDE != 0;
+        let mut buf = [0u8; 4];
+        let text: Option<&str> = if cell.content & GRAPHEME_BIT != 0 {
+            st.graphemes.get((cell.content & !GRAPHEME_BIT) as usize).map(|s| s.as_str())
+        } else if cell.content >= 0x203C {
+            char::from_u32(cell.content).map(|c| &*c.encode_utf8(&mut buf))
+        } else {
+            None
+        };
+        if let Some(t) = text {
+            if wants_color(t, wide) {
+                let w = (cx.fonts.cell_wf.ceil() as u32) * if wide { 2 } else { 1 };
+                if let Some(g) = cx.atlas.color_glyph(cx.fonts, t, w, cx.fonts.cell_h) {
+                    inst.gx = g.x;
+                    inst.gy = g.y;
+                    inst.gw = g.w;
+                    inst.gh = g.h;
+                    inst.flags |= iflags::COLOR;
+                    return inst;
+                }
+            }
+        }
+    }
     let ch = if cell.content == 0 {
         None
     } else if cell.content & GRAPHEME_BIT != 0 {
@@ -769,7 +904,29 @@ pub fn rasterize_cpu_with_images(buf: &InstanceBuffer, atlas: &Atlas, fonts: &Fo
     // pass 2: glyphs + decorations
     for ins in &buf.instances {
         let (x0, y0) = (ins.col as i32 * cw, ins.row as i32 * ch);
-        for gy in 0..ins.gh as i32 {
+        if ins.flags & iflags::COLOR != 0 {
+            for gy in 0..ins.gh as i32 {
+                for gx in 0..ins.gw as i32 {
+                    let si = ((((ins.gy as i32 + gy) as u32) * COLOR_ATLAS + (ins.gx as i32 + gx) as u32) * 4) as usize;
+                    let (sr, sg, sb, sa) = (atlas.cdata[si] as u32, atlas.cdata[si + 1] as u32, atlas.cdata[si + 2] as u32, atlas.cdata[si + 3] as u32);
+                    if sa == 0 {
+                        continue;
+                    }
+                    let (px, py) = (x0 + gx, y0 + gy);
+                    if px < 0 || py < 0 || px >= w || py >= h {
+                        continue;
+                    }
+                    let i = ((py * w + px) * 4) as usize;
+                    let inv = 255 - sa;
+                    out[i] = (sr + out[i] as u32 * inv / 255).min(255) as u8;
+                    out[i + 1] = (sg + out[i + 1] as u32 * inv / 255).min(255) as u8;
+                    out[i + 2] = (sb + out[i + 2] as u32 * inv / 255).min(255) as u8;
+                    out[i + 3] = 255;
+                }
+            }
+        }
+        // coverage glyph (colour glyphs were composited above)
+        for gy in 0..if ins.flags & iflags::COLOR != 0 { 0 } else { ins.gh as i32 } {
             for gx in 0..ins.gw as i32 {
                 let a = atlas.data[((ins.gy as i32 + gy) as u32 * atlas.w + (ins.gx as i32 + gx) as u32) as usize] as u32;
                 if a == 0 {

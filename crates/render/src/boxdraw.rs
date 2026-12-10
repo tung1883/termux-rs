@@ -289,6 +289,7 @@ pub fn render(ch: char, w: usize, h: usize) -> Option<Vec<u8>> {
         0x2500..=0x257F => arms(cp).map(|ar| draw_lines(w, h, ar)).or_else(|| diagonals(cp, w, h)),
         0x2580..=0x259F => draw_blocks(w, h, cp),
         0xE0B0..=0xE0B3 => draw_powerline(w, h, cp),
+        0x25E2..=0x25E5 | 0x1FB00..=0x1FB6F | 0xE0B8..=0xE0BF => crate::legacy::render(cp, w, h),
         _ => None,
     }
 }

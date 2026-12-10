@@ -344,3 +344,117 @@ fn async_fallbacks_never_block_and_converge() {
     assert!(atlas.generation >= gen_before);
     eprintln!("first async frame took {first:?}");
 }
+
+#[test]
+fn a_new_font_size_reuses_the_loaded_fallback_fonts() {
+    let Some(a) = fonts() else { return };
+    let mut a = a.with_system_fallbacks().with_async_fallbacks();
+    if a.fallbacks.is_empty() {
+        return;
+    }
+    a.wait_for_fallbacks();
+    assert!(a.fallbacks_ready());
+    // pinch zoom builds a FontSet for the new size: it must not parse the system fonts again
+    let (r, b) = find_system_font().unwrap();
+    let mut z = FontSet::from_files(&r, b.as_deref(), 26.0).unwrap();
+    z.inherit_fallbacks(&a);
+    assert!(z.fallbacks_ready(), "inherited fallbacks are already loaded");
+    assert_eq!(z.epoch(), a.epoch());
+    assert_eq!(z.fallbacks.len(), a.fallbacks.len());
+    // and glyphs from a fallback still resolve at the new size
+    let mut atlas = Atlas::new(1024);
+    let g = atlas.glyph(&z, '\u{65E5}', false, false);
+    assert!(g.w > 0 && g.h > 0);
+}
+
+struct Solid;
+impl termux_render::ColorRaster for Solid {
+    fn raster(&self, _text: &str, w: u32, h: u32) -> Option<Vec<u8>> {
+        // opaque red, premultiplied
+        Some([255u8, 0, 0, 255].repeat((w * h) as usize))
+    }
+}
+
+fn staging_with(text: &str) -> termux_session::Staging {
+    let mut t = termux_core::screen::Terminal::new(8, 2, 10);
+    t.feed(text.as_bytes());
+    let mut st = termux_session::Staging::default();
+    st.sync_from(&mut t);
+    st
+}
+
+#[test]
+fn colour_emoji_use_the_host_rasterizer() {
+    let Some(f) = fonts() else { return };
+    let f = f.with_color_raster(std::sync::Arc::new(Solid));
+    let st = staging_with("a\u{1F389}b");
+    let mut atlas = Atlas::new(512);
+    let mut ib = InstanceBuffer::default();
+    let palette = Palette::default();
+    let mut cx = RenderCtx { fonts: &f, atlas: &mut atlas, palette: &palette, cursor_blink_on: false };
+    ib.update(&st, &mut cx);
+    let a = ib.instances[0];
+    let e = ib.instances[1];
+    assert_eq!(a.flags & termux_render::iflags::COLOR, 0, "plain text stays monochrome");
+    assert_ne!(e.flags & termux_render::iflags::COLOR, 0, "emoji goes to the colour atlas");
+    assert_eq!(e.gw as u32, 2 * f.cell_wf.ceil() as u32, "a wide emoji covers two cells");
+    let mut px = Vec::new();
+    let (w, _h) = termux_render::rasterize_cpu(&ib, &atlas, &f, &mut px);
+    let cx0 = (1 * f.cell_w + f.cell_w / 2) as usize;
+    let cy0 = (f.cell_h / 2) as usize;
+    let i = (cy0 * w as usize + cx0) * 4;
+    assert_eq!(&px[i..i + 3], &[255, 0, 0], "colour pixels reach the output");
+}
+
+#[test]
+fn wants_color_rules() {
+    use termux_render::wants_color;
+    assert!(wants_color("\u{1F389}", true));
+    assert!(wants_color("\u{2764}\u{FE0F}", false)); // VS16 asks for emoji presentation
+    assert!(wants_color("\u{1F1EF}\u{1F1F5}", true)); // flag
+    assert!(wants_color("1\u{FE0F}\u{20E3}", true)); // keycap
+    assert!(!wants_color("\u{2764}", false)); // text presentation
+    assert!(!wants_color("a", false));
+    assert!(!wants_color("\u{4E2D}", true)); // CJK
+}
+
+#[test]
+fn colour_atlas_reports_only_the_changed_rows() {
+    let Some(f) = fonts() else { return };
+    let f = f.with_color_raster(std::sync::Arc::new(Solid));
+    let mut atlas = Atlas::new(256);
+    assert_eq!(atlas.take_color_dirty(), None);
+    let (w, h) = (20, 16);
+    atlas.color_glyph(&f, "\u{1F389}", w, h).unwrap();
+    assert_eq!(atlas.take_color_dirty(), Some((0, h)), "first glyph: its rows only");
+    assert_eq!(atlas.take_color_dirty(), None, "taken");
+    atlas.color_glyph(&f, "\u{1F680}", w, h).unwrap();
+    atlas.color_glyph(&f, "\u{1F600}", w, h).unwrap();
+    assert_eq!(atlas.take_color_dirty(), Some((0, h)), "same shelf: still the same band, not the whole atlas");
+    atlas.color_glyph(&f, "\u{1F601}", w, h).unwrap();
+    assert!(atlas.take_color_dirty().is_some());
+    // a cached glyph changes nothing
+    atlas.color_glyph(&f, "\u{1F389}", w, h).unwrap();
+    assert_eq!(atlas.take_color_dirty(), None);
+}
+
+#[test]
+fn an_underlined_emoji_keeps_its_underline_in_the_cpu_output() {
+    let Some(f) = fonts() else { return };
+    let f = f.with_color_raster(std::sync::Arc::new(Solid));
+    let st = staging_with("\x1b[4m\u{1F389}\x1b[m");
+    let mut atlas = Atlas::new(512);
+    let mut ib = InstanceBuffer::default();
+    let palette = Palette::default();
+    let mut cx = RenderCtx { fonts: &f, atlas: &mut atlas, palette: &palette, cursor_blink_on: false };
+    ib.update(&st, &mut cx);
+    assert_ne!(ib.instances[0].flags & termux_render::iflags::UNDERLINE, 0);
+    let mut px = Vec::new();
+    let (w, _) = termux_render::rasterize_cpu(&ib, &atlas, &f, &mut px);
+    // the underline row is drawn in the foreground colour over the red emoji
+    let y = (f.cell_h - 2) as usize;
+    let x = 1usize;
+    let i = (y * w as usize + x) * 4;
+    let fg = palette.fg.to_le_bytes();
+    assert_eq!(&px[i..i + 3], &fg[..3], "underline over a colour glyph");
+}
