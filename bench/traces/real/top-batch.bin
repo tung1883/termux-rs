@@ -1,0 +1,30 @@
+top - 01:09:24 up 1 min,  1 user,  load average: 0.40, 0.23, 0.09
+Tasks:  25 total,   1 running,  24 sleeping,   0 stopped,   0 zombie
+%Cpu(s):  0.0 us,  0.0 sy,  0.0 ni,100.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st 
+MiB Mem :   7610.8 total,   6507.2 free,    530.2 used,    723.5 buff/cache     
+MiB Swap:   2048.0 total,   2048.0 free,      0.0 used.   7080.6 avail Mem 
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+      1 root      20   0   25344  15160  11620 S   0.0   0.2   0:00.61 systemd
+      2 root      20   0    3820   2524   2392 S   0.0   0.0   0:00.00 init-sy+
+      3 root      20   0    3680   2220   2120 S   0.0   0.0   0:00.00 init-wa+
+      8 root      20   0    3820   2292   2184 S   0.0   0.0   0:00.00 init
+     44 root      20   0   42084  16368  15092 S   0.0   0.2   0:00.18 systemd+
+     54 root      20   0   35644  12028   9076 S   0.0   0.2   0:00.31 systemd+
+     83 root      20   0    4304   2740   2488 S   0.0   0.0   0:00.01 cron
+     84 message+  20   0    8080   4512   4036 S   0.0   0.1   0:00.03 dbus-da+
+    125 root      20   0   17792   9096   7860 S   0.0   0.1   0:00.08 systemd+
+    190 root      20   0    5356   2732   2532 S   0.0   0.0   0:00.01 agetty
+    234 root      20   0    7696   4508   3968 S   0.0   0.1   0:00.00 login
+    244 tung1883  20   0   23724  13412  11024 S   0.0   0.2   0:00.13 systemd
+    246 tung1883  20   0   22668   4080   2312 S   0.0   0.1   0:00.00 (sd-pam)
+    260 tung1883  20   0    5300   4780   3260 S   0.0   0.1   0:00.02 bash
+   1608 root      20   0    3852   1508   1364 S   0.0   0.0   0:00.00 Session+
+   1610 root      20   0    3920   1436   1224 S   0.0   0.0   0:00.00 Relay(1+
+   1613 tung1883  20   0   21324  15080   8576 S   0.0   0.2   0:00.13 python3
+   1704 tung1883  20   0   20984   4864   3464 S   0.0   0.1   0:00.01 tmux: s+
+   1705 tung1883  20   0    4872   4100   3460 S   0.0   0.1   0:00.00 bash
+   1706 tung1883  20   0    7920   4156   3832 S   0.0   0.1   0:00.01 dbus-da+
+   1709 tung1883  20   0    5916   5232   3524 S   0.0   0.1   0:00.04 bash
+   1739 tung1883  20   0    5916   5228   3524 S   0.0   0.1   0:00.04 bash
+   1770 tung1883  20   0    4608   3204   2928 S   0.0   0.0   0:00.00 bash

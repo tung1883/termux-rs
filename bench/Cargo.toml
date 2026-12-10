@@ -1,0 +1,30 @@
+[package]
+name = "termux-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+termux-core = { path = "../crates/core" }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+alacritty_terminal = "0.25"
+
+[features]
+force-scalar = ["termux-core/force-scalar"]
+
+[[bin]]
+name = "gen"
+path = "src/bin/gen.rs"
+
+[[bin]]
+name = "replay"
+path = "src/bin/replay.rs"
+
+[[bin]]
+name = "fb_probe"
+path = "src/bin/fb_probe.rs"
+
+[[bin]]
+name = "conformance"
+path = "src/bin/conformance.rs"

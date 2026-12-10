@@ -1,0 +1,161 @@
+[?1049h[22;0;0t[?1h=[H[2J[?12l[?25h[?1000l[?1002l[?1003l[?1006l[?1005l[?2004h[?2031h[?996n(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;24r[c[>c[>q]10;?\]11;?\[1;1H[?25l[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[30m[42m
+[0] 0:tmux*                                    "LAPTOP-G3HSFVIV" 01:09 10-Dec-26(B[m[?12l[?25h[1;1H[18t[14t(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;24r[1;1H[?25l[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[30m[42m
+[0] 0:tmux*                                    "LAPTOP-G3HSFVIV" 01:09 10-Dec-26(B[m[?12l[?25h[1;1Hbash-5.3$ [?25l[30m[42m[24;1H[0] 0:bash*                                    "LAPTOP-G3HSFVIV" 01:09 10-Dec-26(B[m[?12l[?25h[1;11Hecho pane-one; ls --color=always /etc | head -5
+pane-one
+[34m[1mX11
+(B[madduser.conf
+[34m[1malternatives
+apparmor.d
+apt
+(B[mbash-5.3$ [?25l[1;41H│[2;41H│[3;41H│[4;41H│[5;41H│[6;41H│[7;41H│[8;41H│[9;41H│[10;41H│[11;41H│[12;41H│[13;41H[32m│[14;41H│[15;41H│[16;41H│[17;41H│[18;41H│[19;41H│[20;41H│[21;41H│[22;41H│[23;41H│(B[m[1;40H[1K[Hys /etc | head -5[2;40H[1Kpane-one[3;40H[1K[34m[1mX11(B[m[4;40H[1Kadduser.conf[5;40H[1K[34m[1malternatives(B[m[6;40H[1K[34m[1mapparmor.d(B[m[7;40H[1K[34m[1mapt(B[m[8;40H[1Kbash-5.3$ [9;40H[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K[1;42H[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[30m[42m
+[0] 0:bash*                                    "LAPTOP-G3HSFVIV" 01:09 10-Dec-26(B[m[?12l[?25h[1;42H[8;1Hbash-5.3$ [30X[1;42H┏━([36m[1mMessage from Kali developers(B[m)[2;42H┃[3;42H┃ This is a minimal installation of Kal[4;42Hi Linux, you likely[5;42H┃ want to install supplementary tools. [6;42HLearn how:[7;42H┃ ⇒ https://www.kali.org/docs/troublesh[8;42Hooting/common-minimum-setup/[9;42H┃[10;42H┗━([37m[2mRun: “touch ~/.hushlogin” to hide th[11;42His message(B[m)[12;42H[?25l[1de WARP:/mnt/d/Software/Obsidian:/mnt/c/[2;42Htools/mysql/current/bin:/mnt/c/Users/Tu[3;42Hng/AppData/Roaming/npm:/mnt/c/Users/Tun[4;42Hg/AppData/Local/Microsoft/WindowsApps:/[5;42Hmnt/c/Users/Tung/AppData/Local/Programs[6;42H/Ollama:/mnt/c/Users/Tung/AppData/Local[7;42H/Programs/Zed/bin:/mnt/c/Program Files/[8;42HEclipse Adoptium/jdk-17.0.17.10-hotspot[9;42H/bin:/mnt/c/tools/neovim/nvim-win64/bin[10;42H:/mnt/c/Users/Tung/AppData/Local/Micros[11;42Hoft/WinGet/Links:/mnt/c/Program Files/G[12;42Hit/usr/bin:/mnt/c/Users/Tung/go/bin:/mn[13;42Ht/c/Program Files (x86)/Nmap:/mnt/c/Use[14;42Hrs/Tung/AppData/Local/Microsoft/WinGet/[15;42HPackages/PHP.PHP.NTS.8.3_Microsoft.Wing[16;42Het.Source_8wekyb3d8bbwe:/mnt/c/Program [17;42HFiles/Git/usr/bin/vendor_perl:/mnt/c/Pr[18;42Hogram Files/Git/usr/bin/core_perl:/mnt/[19;42Hc/Users/Tung/.claude-multi-cockpit/prof[20;42Hiles/work/plugins/cache/caveman/caveman[21;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[22;42H'[K[23;42H[K[?12l[?25h[32m┌──([34m[1mtung1883㉿[14D(B[m[?25l[1dng/AppData/Roaming/npm:/mnt/c/Users/Tun[2;42Hg/AppData/Local/Microsoft/WindowsApps:/[3;42Hmnt/c/Users/Tung/AppData/Local/Programs[4;42H/Ollama:/mnt/c/Users/Tung/AppData/Local[5;42H/Programs/Zed/bin:/mnt/c/Program Files/[6;42HEclipse Adoptium/jdk-17.0.17.10-hotspot[7;42H/bin:/mnt/c/tools/neovim/nvim-win64/bin[8;42H:/mnt/c/Users/Tung/AppData/Local/Micros[9;42Hoft/WinGet/Links:/mnt/c/Program Files/G[10;42Hit/usr/bin:/mnt/c/Users/Tung/go/bin:/mn[11;42Ht/c/Program Files (x86)/Nmap:/mnt/c/Use[12;42Hrs/Tung/AppData/Local/Microsoft/WinGet/[13;42HPackages/PHP.PHP.NTS.8.3_Microsoft.Wing[14;42Het.Source_8wekyb3d8bbwe:/mnt/c/Program [15;42HFiles/Git/usr/bin/vendor_perl:/mnt/c/Pr[16;42Hogram Files/Git/usr/bin/core_perl:/mnt/[17;42Hc/Users/Tung/.claude-multi-cockpit/prof[18;42Hiles/work/plugins/cache/caveman/caveman[19;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[20;42H'[K[32m[21;42H┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[22;42Hp8s1cp3rk(B[m[32m][39m[K[32m[23;42H└─[34m[1m$(B[m [K[?12l[?25h[?25l[1;42Hg/AppData/Local/Microsoft/WindowsApps:/[2;42Hmnt/c/Users/Tung/AppData/Local/Programs[3;42H/Ollama:/mnt/c/Users/Tung/AppData/Local[4;42H/Programs/Zed/bin:/mnt/c/Program Files/[5;42HEclipse Adoptium/jdk-17.0.17.10-hotspot[6;42H/bin:/mnt/c/tools/neovim/nvim-win64/bin[7;42H:/mnt/c/Users/Tung/AppData/Local/Micros[8;42Hoft/WinGet/Links:/mnt/c/Program Files/G[9;42Hit/usr/bin:/mnt/c/Users/Tung/go/bin:/mn[10;42Ht/c/Program Files (x86)/Nmap:/mnt/c/Use[11;42Hrs/Tung/AppData/Local/Microsoft/WinGet/[12;42HPackages/PHP.PHP.NTS.8.3_Microsoft.Wing[13;42Het.Source_8wekyb3d8bbwe:/mnt/c/Program [14;42HFiles/Git/usr/bin/vendor_perl:/mnt/c/Pr[15;42Hogram Files/Git/usr/bin/core_perl:/mnt/[16;42Hc/Users/Tung/.claude-multi-cockpit/prof[17;42Hiles/work/plugins/cache/caveman/caveman[18;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[19;42H'[K[32m[20;42H┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[21;42Hp8s1cp3rk(B[m[32m][39m[K[32m[22;42H└─[34m[1m$(B[m echo pane-two[K[23;42H[K[?12l[?25h[?25l[1dmnt/c/Users/Tung/AppData/Local/Programs[2;42H/Ollama:/mnt/c/Users/Tung/AppData/Local[3;42H/Programs/Zed/bin:/mnt/c/Program Files/[4;42HEclipse Adoptium/jdk-17.0.17.10-hotspot[5;42H/bin:/mnt/c/tools/neovim/nvim-win64/bin[6;42H:/mnt/c/Users/Tung/AppData/Local/Micros[7;42Hoft/WinGet/Links:/mnt/c/Program Files/G[8;42Hit/usr/bin:/mnt/c/Users/Tung/go/bin:/mn[9;42Ht/c/Program Files (x86)/Nmap:/mnt/c/Use[10;42Hrs/Tung/AppData/Local/Microsoft/WinGet/[11;42HPackages/PHP.PHP.NTS.8.3_Microsoft.Wing[12;42Het.Source_8wekyb3d8bbwe:/mnt/c/Program [13;42HFiles/Git/usr/bin/vendor_perl:/mnt/c/Pr[14;42Hogram Files/Git/usr/bin/core_perl:/mnt/[15;42Hc/Users/Tung/.claude-multi-cockpit/prof[16;42Hiles/work/plugins/cache/caveman/caveman[17;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[18;42H'[K[32m[19;42H┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[20;42Hp8s1cp3rk(B[m[32m][39m[K[32m[21;42H└─[34m[1m$(B[m echo pane-two[K[22;42Hpane-two[K[23;42H[K[?12l[?25h[?25l[1d/Ollama:/mnt/c/Users/Tung/AppData/Local[2;42H/Programs/Zed/bin:/mnt/c/Program Files/[3;42HEclipse Adoptium/jdk-17.0.17.10-hotspot[4;42H/bin:/mnt/c/tools/neovim/nvim-win64/bin[5;42H:/mnt/c/Users/Tung/AppData/Local/Micros[6;42Hoft/WinGet/Links:/mnt/c/Program Files/G[7;42Hit/usr/bin:/mnt/c/Users/Tung/go/bin:/mn[8;42Ht/c/Program Files (x86)/Nmap:/mnt/c/Use[9;42Hrs/Tung/AppData/Local/Microsoft/WinGet/[10;42HPackages/PHP.PHP.NTS.8.3_Microsoft.Wing[11;42Het.Source_8wekyb3d8bbwe:/mnt/c/Program [12;42HFiles/Git/usr/bin/vendor_perl:/mnt/c/Pr[13;42Hogram Files/Git/usr/bin/core_perl:/mnt/[14;42Hc/Users/Tung/.claude-multi-cockpit/prof[15;42Hiles/work/plugins/cache/caveman/caveman[16;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[17;42H'[K[32m[18;42H┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[19;42Hp8s1cp3rk(B[m[32m][39m[K[32m[20;42H└─[34m[1m$(B[m echo pane-two[K[21;42Hpane-two[K[22;42H[K
+[K[?12l[?25h[32m┌──([34m[1mtung1883㉿[10D(B[m[?25l[1;42HEclipse Adoptium/jdk-17.0.17.10-hotspot[2;42H/bin:/mnt/c/tools/neovim/nvim-win64/bin[3;42H:/mnt/c/Users/Tung/AppData/Local/Micros[4;42Hoft/WinGet/Links:/mnt/c/Program Files/G[5;42Hit/usr/bin:/mnt/c/Users/Tung/go/bin:/mn[6;42Ht/c/Program Files (x86)/Nmap:/mnt/c/Use[7;42Hrs/Tung/AppData/Local/Microsoft/WinGet/[8;42HPackages/PHP.PHP.NTS.8.3_Microsoft.Wing[9;42Het.Source_8wekyb3d8bbwe:/mnt/c/Program [10;42HFiles/Git/usr/bin/vendor_perl:/mnt/c/Pr[11;42Hogram Files/Git/usr/bin/core_perl:/mnt/[12;42Hc/Users/Tung/.claude-multi-cockpit/prof[13;42Hiles/work/plugins/cache/caveman/caveman[14;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[15;42H'[K[32m[16;42H┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[17;42Hp8s1cp3rk(B[m[32m][39m[K[32m[18;42H└─[34m[1m$(B[m echo pane-two[K[19;42Hpane-two[K[20;42H[K[32m
+┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[22;42Hp8s1cp3rk(B[m[32m][39m[K[32m[23;42H└─[34m[1m$(B[m [K[?12l[?25h[?25l[1;41H│[2;41H│[3;41H│[4;41H│[5;41H│[6;41H│[7;41H│[8;41H│[9;41H│[10;41H│[11;41H│[12;41H[32m├───────────────────────────────────────[13;41H│[14;41H│[15;41H│[16;41H│[17;41H│[18;41H│[19;41H│[20;41H│[21;41H│[22;41H│[23;41H│(B[m[1;40H[1K[Hys /etc | head -5[2;40H[1Kpane-one[3;40H[1K[34m[1mX11(B[m[4;40H[1Kadduser.conf[5;40H[1K[34m[1malternatives(B[m[6;40H[1K[34m[1mapparmor.d(B[m[7;40H[1K[34m[1mapt(B[m[8;40H[1Kbash-5.3$ [9;40H[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K[1;42Hiles/work/plugins/cache/caveman/caveman[2;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[3;42H'[K[32m[4;42H┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[5;42Hp8s1cp3rk(B[m[32m][39m[K[32m[6;42H└─[34m[1m$(B[m echo pane-two[K[7;42Hpane-two[K[8;42H[K[32m
+┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[10;42Hp8s1cp3rk(B[m[32m][39m[K[32m[11;42H└─[34m[1m$(B[m [K[13;42H[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[30m[42m
+[0] 0:bash*                                    "LAPTOP-G3HSFVIV" 01:09 10-Dec-26(B[m[?12l[?25h[13;42H[2A[K[32m└─[34m[1m$(B[m [4D[32m└─[34m[1m$(B[m [13;42H┏━([36m[1mMessage from Kali developers(B[m)[14;42H┃[15;42H┃ This is a minimal installation of Kal[16;42Hi Linux, you likely[17;42H┃ want to install supplementary tools. [18;42HLearn how:[19;42H┃ ⇒ https://www.kali.org/docs/troublesh[20;42Hooting/common-minimum-setup/[21;42H┃[22;42H┗━([37m[2mRun: “touch ~/.hushlogin”[23;42H(B[m[?25l[10A┃[K[14;42H┃ This is a minimal installation of Kal[15;42Hi Linux, you likely[K[16;42H┃ want to install supplementary tools. [17;42HLearn how:[K[18;42H┃ ⇒ https://www.kali.org/docs/troublesh[19;42Hooting/common-minimum-setup/[K[20;42H┃[K[21;42H┗━([37m[2mRun: “touch ~/.hushlogin” to hide th[22;42His message(B[m)[K[23;42H[K[?12l[?25h[?25l[10AAppData/Local/Programs/Python/Python312[14;42H/Scripts:/mnt/c/Users/Tung/AppData/Loca[15;42Hl/Programs/Python/Python312:/mnt/c/Prog[16;42Hram Files/HP/HP One Agent:/mnt/c/Progra[17;42Hm Files/NVIDIA Corporation/NVIDIA app/N[18;42HvDLISR:/mnt/c/ffmpeg-7.1-essentials_bui[19;42Hld/bin:/mnt/c/android-platform-tools:/m[20;42Hnt/c/Program Files/Cloudflare/Cloudflar[21;42He WARP:/mnt/d/Software/Obsidian:/mnt/c/[22;42Htools/mysql/current/bin:/mnt/c/Users/Tu[23;42Hng/AppData/Roaming/npm:/mnt/c/[K[?12l[?25h[?25l[13;42Ht/c/Program Files (x86)/Nmap:/mnt/c/Use[14;42Hrs/Tung/AppData/Local/Microsoft/WinGet/[15;42HPackages/PHP.PHP.NTS.8.3_Microsoft.Wing[16;42Het.Source_8wekyb3d8bbwe:/mnt/c/Program [17;42HFiles/Git/usr/bin/vendor_perl:/mnt/c/Pr[18;42Hogram Files/Git/usr/bin/core_perl:/mnt/[19;42Hc/Users/Tung/.claude-multi-cockpit/prof[20;42Hiles/work/plugins/cache/caveman/caveman[21;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[22;42H'[K[23;42H[K[?12l[?25h[32m┌──([34m[1mtung1883㉿[14D(B[m[?25l[10APackages/PHP.PHP.NTS.8.3_Microsoft.Wing[14;42Het.Source_8wekyb3d8bbwe:/mnt/c/Program [15;42HFiles/Git/usr/bin/vendor_perl:/mnt/c/Pr[16;42Hogram Files/Git/usr/bin/core_perl:/mnt/[17;42Hc/Users/Tung/.claude-multi-cockpit/prof[18;42Hiles/work/plugins/cache/caveman/caveman[19;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[20;42H'[K[32m[21;42H┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[22;42Hp8s1cp3rk(B[m[32m][39m[K[32m[23;42H└─[34m[1m$(B[m [K[?12l[?25h[?25l[13;42Het.Source_8wekyb3d8bbwe:/mnt/c/Program [14;42HFiles/Git/usr/bin/vendor_perl:/mnt/c/Pr[15;42Hogram Files/Git/usr/bin/core_perl:/mnt/[16;42Hc/Users/Tung/.claude-multi-cockpit/prof[17;42Hiles/work/plugins/cache/caveman/caveman[18;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[19;42H'[K[32m[20;42H┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[21;42Hp8s1cp3rk(B[m[32m][39m[K[32m[22;42H└─[34m[1m$(B[m seq 1 12[K[23;42H[K[?12l[?25h[?25l[10A3[K[14;42H4[K[15;42H5[K[16;42H6[K[17;42H7[K[18;42H8[K[19;42H9[K[20;42H10[K[21;42H11[K[22;42H12[K[23;42H[K[?12l[?25h[?25l[10A4[K[14;42H5[K[15;42H6[K[16;42H7[K[17;42H8[K[18;42H9[K[19;42H10[K[20;42H11[K[21;42H12[K[22;42H[K
+[K[?12l[?25h[32m┌──([34m[1mtung1883㉿[10D(B[m[?25l[13;42H6[K[14;42H7[K[15;42H8[K[16;42H9[K[17;42H10[K[18;42H11[K[19;42H12[K[20;42H[K[32m
+┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[22;42Hp8s1cp3rk(B[m[32m][39m[K[32m[23;42H└─[34m[1m$(B[m [K[?12l[?25h[?25l[1;41H[32m│[2;41H│[3;41H│[4;41H│[5;41H│[6;41H│[7;41H│[8;41H│[9;41H│[10;41H│[11;41H│[12;41H├[39m───────────────────────────────────────[13;41H[32m│[14;41H│[15;41H│[16;41H│[17;41H│[18;41H│[19;41H│[20;41H│[21;41H│[22;41H│[23;41H│(B[m[?12l[?25h[8;11Hecho back
+back
+bash-5.3$ [?7727h(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;24r[10;11H[?25l[Hbash-5.3$ echo pane-one; ls --color=always /etc | head -5[K
+pane-one[K[34m[1m
+X11(B[m[K
+adduser.conf[K[34m[1m
+alternatives(B[m[K[34m[1m
+apparmor.d(B[m[K[34m[1m
+apt(B[m[K
+bash-5.3$ echo back[K
+back[K
+bash-5.3$ [K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[30m[42m
+[0] 0:bash*Z                                   "LAPTOP-G3HSFVIV" 01:09 10-Dec-26(B[m[?12l[?25h[10;11Hbash-5.3$ [K[?25l[1;41H[32m│[2;41H│[3;41H│[4;41H│[5;41H│[6;41H│[7;41H│[8;41H│[9;41H│[10;41H│[11;41H│[12;41H├[39m───────────────────────────────────────[13;41H[32m│[14;41H│[15;41H│[16;41H│[17;41H│[18;41H│[19;41H│[20;41H│[21;41H│[22;41H│[23;41H│(B[m[1;40H[1K[Hys /etc | head -5[2;40H[1Kpane-one[3;40H[1K[34m[1mX11(B[m[4;40H[1Kadduser.conf[5;40H[1K[34m[1malternatives(B[m[6;40H[1K[34m[1mapparmor.d(B[m[7;40H[1K[34m[1mapt(B[m[8;40H[1Kbash-5.3$ echo back[9;40H[1Kback[10;40H[1Kbash-5.3$ [11;40H[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K
+[1K[1;42Hiles/work/plugins/cache/caveman/caveman[2;42H/17f9f2ec2377/bin:/home/tung1883/go/bin[3;42H'[K[32m[4;42H┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[5;42Hp8s1cp3rk(B[m[32m][39m[K[32m[6;42H└─[34m[1m$(B[m echo pane-two[K[7;42Hpane-two[K[8;42H[K[32m
+┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[10;42Hp8s1cp3rk(B[m[32m][39m[K[32m[11;42H└─[34m[1m$(B[m [K[13;42H6[K[14;42H7[K[15;42H8[K[16;42H9[K[17;42H10[K[18;42H11[K[19;42H12[K[20;42H[K[32m
+┌──([34m[1mtung1883㉿LAPTOP-G3HSFVIV(B[m[32m)-[[39m[1m/tmp/tm[22;42Hp8s1cp3rk(B[m[32m][39m[K[32m[23;42H└─[34m[1m$(B[m [K[30m[42m
+[0] 0:bash*                                    "LAPTOP-G3HSFVIV" 01:09 10-Dec-26(B[m[?12l[?25h[10;11Hbash-5.3$ [30X[1;24r(B[m[?1l>[H[2J[?12l[?25h[?1000l[?1002l[?1003l[?1006l[?1005l[?2004l[?7727l[?1004l[?1049l[23;0;0t[?2031l[detached (from session 0)]

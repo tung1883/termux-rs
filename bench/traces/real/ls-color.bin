@@ -1,0 +1,81 @@
+total 161028
+drwxr-xr-x  2 root root       20480 Dec  5 06:41 [0m[01;34m.[0m
+drwxr-xr-x 12 root root        4096 Jul  2 19:46 [01;34m..[0m
+-rwxr-xr-x  1 root root       55752 Feb 27  2026 [01;32m[[0m
+lrwxrwxrwx  1 root root          26 Jul 27 02:40 [01;36maddr2line[0m -> x86_64-linux-gnu-addr2line
+-rwxr-xr-x  1 root root       22920 Apr 14  2026 [01;32mapt[0m
+-rwxr-xr-x  1 root root      100744 Apr 14  2026 [01;32mapt-cache[0m
+-rwxr-xr-x  1 root root       27016 Apr 14  2026 [01;32mapt-cdrom[0m
+-rwxr-xr-x  1 root root       26944 Apr 14  2026 [01;32mapt-config[0m
+lrwxrwxrwx  1 root root          29 Apr 14  2026 [01;36mapt-extracttemplates[0m -> /lib/apt/apt-extracttemplates
+-rwxr-xr-x  1 root root       31783 Sep 10  2022 [01;32mapt-file[0m
+-rwxr-xr-x  1 root root      334224 Apr 14  2026 [01;32mapt-ftparchive[0m
+-rwxr-xr-x  1 root root       55688 Apr 14  2026 [01;32mapt-get[0m
+-rwxr-xr-x  1 root root       76168 Apr 14  2026 [01;32mapt-mark[0m
+-rwxr-xr-x  1 root root       43336 Apr 14  2026 [01;32mapt-sortpkgs[0m
+lrwxrwxrwx  1 root root          19 Jul 27 02:40 [01;36mar[0m -> x86_64-linux-gnu-ar
+-rwxr-xr-x  1 root root       43464 Feb 27  2026 [01;32march[0m
+lrwxrwxrwx  1 root root          19 Jul 27 02:40 [01;36mas[0m -> x86_64-linux-gnu-as
+lrwxrwxrwx  1 root root          21 Mar  6  2026 [01;36mawk[0m -> /etc/alternatives/awk
+-rwxr-xr-x  1 root root       63944 Feb 27  2026 [01;32mb2sum[0m
+-rwxr-xr-x  1 root root       47560 Feb 27  2026 [01;32mbase32[0m
+-rwxr-xr-x  1 root root       47560 Feb 27  2026 [01;32mbase64[0m
+-rwxr-xr-x  1 root root       43464 Feb 27  2026 [01;32mbasename[0m
+-rwxr-xr-x  1 root root       63944 Feb 27  2026 [01;32mbasenc[0m
+-rwxr-xr-x  1 root root     1384752 May  4  2026 [01;32mbash[0m
+-rwxr-xr-x  1 root root        6993 May  4  2026 [01;32mbashbug[0m
+lrwxrwxrwx  1 root root           5 Apr 24  2026 [01;36mbunzip2[0m -> bzip2
+-rwxr-xr-x  1 root root       88608 Mar 23  2026 [01;32mbusctl[0m
+lrwxrwxrwx  1 root root           5 Apr 24  2026 [01;36mbzcat[0m -> bzip2
+lrwxrwxrwx  1 root root           6 Apr 24  2026 [01;36mbzcmp[0m -> bzdiff
+-rwxr-xr-x  1 root root        2225 Apr 24  2026 [01;32mbzdiff[0m
+lrwxrwxrwx  1 root root           6 Apr 24  2026 [01;36mbzegrep[0m -> bzgrep
+-rwxr-xr-x  1 root root        4893 Aug 18  2024 [01;32mbzexe[0m
+lrwxrwxrwx  1 root root           6 Apr 24  2026 [01;36mbzfgrep[0m -> bzgrep
+-rwxr-xr-x  1 root root        3775 Apr 24  2026 [01;32mbzgrep[0m
+-rwxr-xr-x  1 root root       39224 Apr 24  2026 [01;32mbzip2[0m
+-rwxr-xr-x  1 root root       14568 Apr 24  2026 [01;32mbzip2recover[0m
+lrwxrwxrwx  1 root root           6 Apr 24  2026 [01;36mbzless[0m -> bzmore
+-rwxr-xr-x  1 root root        1297 Apr 24  2026 [01;32mbzmore[0m
+lrwxrwxrwx  1 root root          21 Aug  2 21:15 [01;36mc++[0m -> /etc/alternatives/c++
+lrwxrwxrwx  1 root root          24 Jul 27 02:40 [01;36mc++filt[0m -> x86_64-linux-gnu-c++filt
+lrwxrwxrwx  1 root root          21 Nov 18  2020 [01;36mc89[0m -> /etc/alternatives/c89
+-rwxr-xr-x  1 root root         428 Nov 18  2020 [01;32mc89-gcc[0m
+lrwxrwxrwx  1 root root          21 Nov 18  2020 [01;36mc99[0m -> /etc/alternatives/c99
+-rwxr-xr-x  1 root root         454 Nov 18  2020 [01;32mc99-gcc[0m
+lrwxrwxrwx  1 root root           3 Jul  2 22:00 [01;36mcaptoinfo[0m -> tic
+-rwxr-xr-x  1 root root       47592 Feb 27  2026 [01;32mcat[0m
+lrwxrwxrwx  1 root root          20 Aug  2 21:15 [01;36mcc[0m -> /etc/alternatives/cc
+-rwxr-sr-x  1 root shadow     97320 Apr  3  2026 [30;43mchage[0m
+lrwxrwxrwx  1 root root          10 Jan 13  2025 [01;36mchardet[0m -> chardetect
+-rwxr-xr-x  1 root root         221 Jan 13  2025 [01;32mchardetect[0m
+-rwxr-xr-x  1 root root       14584 Mar  6  2026 [01;32mchattr[0m
+-rwxr-xr-x  1 root root       76232 Feb 27  2026 [01;32mchcon[0m
+-rwsr-xr-x  1 root root       70872 Apr  3  2026 [37;41mchfn[0m
+-rwxr-xr-x  1 root root       80328 Feb 27  2026 [01;32mchgrp[0m
+-rwxr-xr-x  1 root root       72136 Feb 27  2026 [01;32mchmod[0m
+-rwxr-xr-x  1 root root       67976 Jun  8  2026 [01;32mchoom[0m
+-rwxr-xr-x  1 root root       80328 Feb 27  2026 [01;32mchown[0m
+-rwxr-xr-x  1 root root       80264 Jun  8  2026 [01;32mchrt[0m
+-rwsr-xr-x  1 root root       57016 Apr  3  2026 [37;41mchsh[0m
+-rwxr-xr-x  1 root root       84840 Aug 13 23:14 [01;32mcifsdd[0m
+-rwxr-xr-x  1 root root      141768 Feb 27  2026 [01;32mcksum[0m
+-rwxr-xr-x  1 root root       14584 Jul  2 22:00 [01;32mclear[0m
+-rwxr-xr-x  1 root root       14488 May  4  2026 [01;32mclear_console[0m
+-rwxr-xr-x  1 root root       52216 Oct 19  2025 [01;32mcmp[0m
+-rwxr-xr-x  1 root root       47560 Feb 27  2026 [01;32mcomm[0m
+lrwxrwxrwx  1 root root          44 Apr 23  2026 [01;36mcommand-not-found[0m -> ../share/command-not-found/command-not-found
+-rwxr-xr-x  1 root root       15375 Apr 10  2026 [01;32mcorelist[0m
+-rwxr-xr-x  1 root root      154056 Feb 27  2026 [01;32mcp[0m
+-rwxr-xr-x  1 root root        8360 Apr 10  2026 [01;32mcpan[0m
+-rwxr-xr-x  1 root root        8381 Apr 10  2026 [01;32mcpan5.40-x86_64-linux-gnu[0m
+-rwxr-xr-x  1 root root      166912 Dec 21  2025 [01;32mcpio[0m
+lrwxrwxrwx  1 root root           6 Aug  2 21:15 [01;36mcpp[0m -> cpp-16
+lrwxrwxrwx  1 root root          23 Aug  9 11:10 [01;36mcpp-16[0m -> x86_64-linux-gnu-cpp-16
+-rwxr-sr-x  1 root crontab    51936 Apr 27  2026 [30;43mcrontab[0m
+-rwxr-xr-x  1 root root       59848 Feb 27  2026 [01;32mcsplit[0m
+lrwxrwxrwx  1 root root           6 Apr 16  2026 [01;36mctstat[0m -> lnstat
+-rwxr-xr-x  1 root root      334216 Jun  2  2026 [01;32mcurl[0m
+-rwxr-xr-x  1 root root       51656 Feb 27  2026 [01;32mcut[0m
+-rwxr-xr-x  1 root root      398840 Jun  8  2026 [01;32mcvtsudoers[0m
+ls: write error

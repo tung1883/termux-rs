@@ -1,0 +1,102 @@
+%@[0c[?1l[?3l[?4l[?5l[?6l[?7h[?8l[?40h[?45l[r[0m%G[2J[3;10HVT100 test program, version 2.7 (20251205)[4;10HLine speed 38400bd [5;10HChoose test type:
+[6;1H[0J
+          0. Exit
+          1. Test of cursor movements
+          2. Test of screen features
+          3. Test of character sets
+          4. Test of double-sized characters
+          5. Test of keyboard
+          6. Test of terminal reports
+          7. Test of VT52 mode
+          8. Test of VT102 features (Insert/Delete Char/Line)
+          9. Test of known bugs
+          10. Test of reset and self-test
+          11. Test non-VT100 (e.g., VT220, XTERM) terminals
+          12. Modify test-parameters
+
+          Enter choice number (0 - 12): 9
+[2J[2J[1;1HTest of known bugs in the DEC VT100 series. The numbering of some of
+the bugs (A-F) refers to the article 'VT100 MAGIC' by Sami Tabih in
+the 'Proceedings of the DEC Users Society' at St. Louis, Missouri, May
+1983. To understand some of the tests, you have to look at the source
+code or the article. Of course, a good VT100-compatible terminal
+should not have these bugs (or have some means of disabling them)! If
+a bug appears, you might want to RESET the terminal before continuing
+the test. There is a test of the RESET function in the main menu.
+
+          Choose bug test number:
+[9;1H[0J
+          0. Exit to main menu
+          1. Bug A: Smooth scroll to jump scroll
+          2. Bug B: Scrolling region
+          3. Bug C: Wide to narrow screen
+          4. Bug D: Narrow to wide screen
+          5. Bug E: Cursor move from double- to single-wide line
+          6. Bug F: Column mode escape sequence
+          7. Wrap around with cursor addressing
+          8. Erase right half of double width lines
+          9. Funny scroll regions
+
+          Enter choice number (0 - 9): 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+0
+[2J[2J[3;10HVT100 test program, version 2.7 (20251205)[4;10HLine speed 38400bd [5;10HChoose test type:
+[6;1H[0J
+          0. Exit
+          1. Test of cursor movements
+          2. Test of screen features
+          3. Test of character sets
+          4. Test of double-sized characters
+          5. Test of keyboard
+          6. Test of terminal reports
+          7. Test of VT52 mode
+          8. Test of VT102 features (Insert/Delete Char/Line)
+          9. Test of known bugs
+          10. Test of reset and self-test
+          11. Test non-VT100 (e.g., VT220, XTERM) terminals
+          12. Modify test-parameters
+
+          Enter choice number (0 - 12): 

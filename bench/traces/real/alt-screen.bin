@@ -1,0 +1,3 @@
+main screen text
+[?1049h[2J[HALT SCREEN
+[10;10Hmid[?1049l after
