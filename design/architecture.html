@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>termux-rs — architecture</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--fg:#e6edf3;--dim:#8b949e;--acc:#3fb950;--acc2:#58a6ff;--warn:#d29922;--bad:#f85149;--mono:ui-monospace,"Cascadia Code",Consolas,monospace;--sans:"Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;overflow:hidden;font-family:var(--sans);color:var(--fg)}
+#stage{position:absolute;left:50%;top:50%;width:1280px;height:720px;transform-origin:center;background:var(--bg)}
+.slide{position:absolute;inset:0;padding:56px 72px;display:none;flex-direction:column}
+.slide.on{display:flex}
+h1{font-size:60px;line-height:1.1;letter-spacing:-1px}
+h2{font-size:38px;margin-bottom:6px;letter-spacing:-.5px}
+.kick{font-family:var(--mono);color:var(--acc);font-size:15px;letter-spacing:2px;text-transform:uppercase;margin-bottom:10px}
+.sub{color:var(--dim);font-size:20px;margin-bottom:22px}
+p,li{font-size:21px;line-height:1.5}
+ul{margin-left:24px}li{margin:7px 0}
+code,.m{font-family:var(--mono);font-size:.88em;background:var(--panel);border:1px solid var(--line);padding:1px 6px;border-radius:4px}
+.cols{display:flex;gap:28px;flex:1;min-height:0}
+.col{flex:1;min-width:0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 22px}
+.card h3{font-size:19px;margin-bottom:8px;color:var(--acc2)}
+.card p,.card li{font-size:18px}
+.bad{border-color:#5b2a2a}.bad h3{color:var(--bad)}
+.good{border-color:#1f4d2b}.good h3{color:var(--acc)}
+.warnc{border-color:#5a4416}.warnc h3{color:var(--warn)}
+table{border-collapse:collapse;width:100%;font-size:17px}
+th,td{border:1px solid var(--line);padding:9px 12px;text-align:left;vertical-align:top}
+th{background:var(--panel);color:var(--dim);font-weight:600;font-size:14px;letter-spacing:1px;text-transform:uppercase}
+td.g{color:var(--acc)}td.b{color:#ffa198}
+.note{margin-top:auto;color:var(--dim);font-size:15px;border-top:1px solid var(--line);padding-top:10px}
+.big{font-size:64px;font-weight:700;color:var(--acc);font-family:var(--mono)}
+svg text{font-family:var(--mono);fill:var(--fg)}
+#bar{position:fixed;left:0;bottom:0;height:4px;background:var(--acc);width:0;z-index:9;transition:width .2s}
+#num{position:fixed;right:14px;bottom:10px;font-family:var(--mono);color:var(--dim);font-size:13px;z-index:9}
+.tag{display:inline-block;font-family:var(--mono);font-size:13px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--dim);margin-right:6px}
+.tag.h{color:var(--warn);border-color:#5a4416}
+</style>
+</head>
+<body>
+<div id="stage">
+
+<!-- 1 -->
+<section class="slide">
+  <div style="margin:auto 0">
+    <div class="kick">termux-rs · architecture proposal</div>
+    <h1>A terminal core built<br>for the memory hierarchy,<br>not the object graph.</h1>
+    <p class="sub" style="margin-top:26px">Data-oriented design · SIMD parsing · lock-light threading · GPU rendering</p>
+    <p style="color:var(--dim);font-size:17px">← → to navigate · F for fullscreen</p>
+  </div>
+</section>
+
+<!-- 2 -->
+<section class="slide">
+  <div class="kick">01 · premise</div>
+  <h2>Honest framing before any claims</h2>
+  <p class="sub">Nothing here is measured yet. Slides marked <span class="tag h">HYPOTHESIS</span> are predictions we must verify with a benchmark before believing.</p>
+  <div class="cols">
+    <div class="col card good"><h3>What we know</h3>
+      <ul>
+        <li>Termux's emulator and view are Java, drawn through Android <code>Canvas</code></li>
+        <li>Users report keyboard show/hide jitter and sluggishness under heavy TUI redraws (<a style="color:var(--acc2)">GrapheneOS thread</a>)</li>
+        <li>Ghostty's published wins come from threading, SIMD and lock time, which are techniques we can copy</li>
+      </ul></div>
+    <div class="col card warnc"><h3>What we don't know yet</h3>
+      <ul>
+        <li>Where Termux actually spends time (parse? GC? draw? lock?)</li>
+        <li>How much of the "feel" is the IME and layout, not the emulator</li>
+        <li>Real gain on a phone SoC (thermal limits, big.LITTLE)</li>
+      </ul>
+      <p style="margin-top:12px;color:var(--dim)">Step 0 of the project: profile Termux with Perfetto / <code>simpleperf</code> and record the baseline.</p></div>
+  </div>
+</section>
+
+<!-- 3 -->
+<section class="slide">
+  <div class="kick">02 · baseline</div>
+  <h2>Suspected cost centres in a Java terminal</h2>
+  <p class="sub"><span class="tag h">FROM MEMORY OF THE SOURCE — VERIFY</span> check <code>TerminalSession</code>, <code>TerminalBuffer</code>, <code>TerminalRenderer</code></p>
+  <div class="cols">
+    <div class="col card bad"><h3>Memory layout</h3>
+      <ul>
+        <li>One <code>TerminalRow</code> object per line, each holding its own <code>char[]</code> and style array</li>
+        <li>Scrollback = thousands of small heap objects, pointer-chased</li>
+        <li>Per-cell style packed as a <code>long</code>: 8 B/cell of style <i>plus</i> 2 B of char</li>
+      </ul></div>
+    <div class="col card bad"><h3>Threading</h3>
+      <ul>
+        <li>Parsing is fed to the emulator on the <b>UI thread</b> in small chunks</li>
+        <li>Parse, mutate, and draw compete for the same thread that must also handle touch and IME</li>
+        <li>Heavy output can delay input and frame production</li>
+      </ul></div>
+    <div class="col card bad"><h3>Rendering</h3>
+      <ul>
+        <li>CPU-side <code>Canvas.drawText</code> per text run</li>
+        <li>Redraw granularity is coarse; text shaping is repeated</li>
+        <li>GC pauses show up as dropped frames</li>
+      </ul></div>
+  </div>
+  <p class="note">Rule: we only claim an improvement once a benchmark shows it. See slide 13.</p>
+</section>
+
+<!-- 4 -->
+<section class="slide">
+  <div class="kick">03 · principles</div>
+  <h2>Five rules that drive every decision</h2>
+  <p class="sub">The hot path is: bytes in → cells changed → pixels out. Everything else is cold.</p>
+  <div class="cols" style="flex-direction:column;gap:12px">
+    <div class="card"><h3>1 · Dense, flat, fixed-size</h3><p>Cells are plain-old-data in contiguous pages. No per-cell or per-row heap allocation, ever.</p></div>
+    <div class="card"><h3>2 · Process runs, not characters</h3><p>Plain printable text is the 99% case. Detect a run with SIMD, then write it with one bulk copy. The state machine only wakes for ESC and control bytes.</p></div>
+    <div class="card"><h3>3 · Parse and render never wait on each other</h3><p>Renderer takes a short snapshot of dirty rows. The lock is held for microseconds, not for a whole frame.</p></div>
+    <div class="card"><h3>4 · Do no work for pixels that didn't change</h3><p>Per-row generation counters. GPU upload only for dirty rows. Zero frames when idle, which is battery.</p></div>
+    <div class="card"><h3>5 · Measure before and after every change</h3><p>A benchmark harness ships in M0, not at the end.</p></div>
+  </div>
+</section>
+
+<!-- 5 -->
+<section class="slide">
+  <div class="kick">04 · system view</div>
+  <h2>Three threads, one hand-off</h2>
+  <svg viewBox="0 0 1136 470" style="width:100%;flex:1">
+    <defs><marker id="ar" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8b949e"/></marker></defs>
+    <g stroke="#30363d" stroke-width="1.5" fill="#161b22">
+      <rect x="8" y="30" width="190" height="90" rx="10"/>
+      <rect x="250" y="10" width="330" height="200" rx="10"/>
+      <rect x="640" y="10" width="270" height="200" rx="10"/>
+      <rect x="250" y="270" width="330" height="170" rx="10"/>
+      <rect x="640" y="270" width="270" height="170" rx="10"/>
+      <rect x="8" y="320" width="190" height="90" rx="10"/>
+      <rect x="960" y="110" width="170" height="90" rx="10"/>
+    </g>
+    <g font-size="15">
+      <text x="24" y="62" fill="#58a6ff" style="fill:#58a6ff">PTY / child proc</text>
+      <text x="24" y="86" style="fill:#8b949e" font-size="13">shell, vim, tmux…</text>
+      <text x="266" y="36" style="fill:#3fb950">I/O THREAD</text>
+      <text x="266" y="64" font-size="14">① read() 64 KiB</text>
+      <text x="266" y="88" font-size="14">② SIMD scan: ASCII/UTF-8 run?</text>
+      <text x="266" y="112" font-size="14">③ bulk-write cells (fast path)</text>
+      <text x="266" y="136" font-size="14">④ ESC/CSI → state machine</text>
+      <text x="266" y="160" font-size="14">⑤ mark rows dirty, bump gen</text>
+      <text x="266" y="190" font-size="13" style="fill:#8b949e">pinned to a big core</text>
+      <text x="656" y="36" style="fill:#d29922">RENDER THREAD</text>
+      <text x="656" y="64" font-size="14">① wake on vsync if dirty</text>
+      <text x="656" y="88" font-size="14">② lock → copy dirty rows</text>
+      <text x="656" y="112" font-size="14">③ unlock (µs)</text>
+      <text x="656" y="136" font-size="14">④ upload instance buffer</text>
+      <text x="656" y="160" font-size="14">⑤ one draw call → present</text>
+      <text x="266" y="296" style="fill:#58a6ff">SCREEN (shared)</text>
+      <text x="266" y="324" font-size="14">pages[] · cursor · modes</text>
+      <text x="266" y="348" font-size="14">row_gen[] · dirty bitset</text>
+      <text x="266" y="372" font-size="14">style table · grapheme table</text>
+      <text x="266" y="400" font-size="13" style="fill:#8b949e">Mutex held only for copy-out</text>
+      <text x="656" y="296" style="fill:#f778ba">UI THREAD (Kotlin)</text>
+      <text x="656" y="324" font-size="14">touch · scroll · selection</text>
+      <text x="656" y="348" font-size="14">IME composition</text>
+      <text x="656" y="372" font-size="14">lifecycle, surface</text>
+      <text x="656" y="400" font-size="13" style="fill:#8b949e">never parses, never draws</text>
+      <text x="24" y="352" style="fill:#58a6ff">Input encoder</text>
+      <text x="24" y="376" style="fill:#8b949e" font-size="13">keys/mouse → bytes</text>
+      <text x="976" y="146" style="fill:#3fb950" font-size="15">SurfaceView</text>
+      <text x="976" y="170" style="fill:#8b949e" font-size="13">ANativeWindow</text>
+    </g>
+    <g stroke="#8b949e" stroke-width="2" fill="none" marker-end="url(#ar)">
+      <path d="M198 75 H250"/>
+      <path d="M415 210 V270"/>
+      <path d="M580 350 H640"/>
+      <path d="M775 270 V210"/>
+      <path d="M910 130 H960"/>
+      <path d="M250 365 H198"/>
+      <path d="M198 365 V120" stroke-dasharray="4 4"/>
+    </g>
+  </svg>
+  <p class="note">UI thread owns IME only. Rust owns the surface directly via <code>ANativeWindow</code>, so the render thread never round-trips through JNI per frame.</p>
+</section>
+
+<!-- 6 -->
+<section class="slide">
+  <div class="kick">05 · data-oriented core</div>
+  <h2>The cell: 8 bytes, no pointers</h2>
+  <svg viewBox="0 0 1136 150" style="width:100%;height:150px;margin:10px 0 16px">
+    <g stroke="#30363d" stroke-width="1.5">
+      <rect x="10" y="30" width="520" height="70" fill="#12301c"/>
+      <rect x="530" y="30" width="260" height="70" fill="#10253f"/>
+      <rect x="790" y="30" width="330" height="70" fill="#3a2d0e"/>
+    </g>
+    <g font-size="16" text-anchor="middle">
+      <text x="270" y="62" style="fill:#3fb950">content: u32</text>
+      <text x="270" y="86" font-size="13" style="fill:#8b949e">codepoint, or grapheme-table index (tag bit)</text>
+      <text x="660" y="62" style="fill:#58a6ff">style_id: u16</text>
+      <text x="660" y="86" font-size="13" style="fill:#8b949e">index into interned style table</text>
+      <text x="955" y="62" style="fill:#d29922">flags: u16</text>
+      <text x="955" y="86" font-size="13" style="fill:#8b949e">wide · wide-tail · wrap · hyperlink…</text>
+    </g>
+    <text x="10" y="20" font-size="13" style="fill:#8b949e">8 bytes total · 64 B cache line = 8 cells</text>
+  </svg>
+  <div class="cols">
+    <div class="col card good"><h3>Why it's fast</h3>
+      <ul>
+        <li>An 80×24 screen is <b>15 KiB</b>: it lives in L1</li>
+        <li>Style is an ID, so SGR changes touch one table, not every cell</li>
+        <li>Row compare, clear, scroll = <code>memcmp</code>/<code>memmove</code>/<code>memset</code></li>
+        <li><code>Cell</code> is <code>Copy</code> and <code>#[repr(C)]</code>: trivially uploadable to the GPU</li>
+      </ul></div>
+    <div class="col card"><h3>Side tables (cold, interned)</h3>
+      <ul>
+        <li><b>Styles</b>: fg, bg, underline colour, attrs → deduped; most screens have &lt;20 distinct</li>
+        <li><b>Graphemes</b>: only for clusters that don't fit in one scalar (emoji ZWJ, combining marks)</li>
+        <li><b>Hyperlinks</b> (OSC 8): id → URI</li>
+      </ul>
+      <p style="color:var(--dim);margin-top:8px">Common case never touches a side table.</p></div>
+  </div>
+</section>
+
+<!-- 7 -->
+<section class="slide">
+  <div class="kick">06 · memory</div>
+  <h2>Pages: scrollback as one big slab</h2>
+  <svg viewBox="0 0 1136 200" style="width:100%;height:200px;margin:6px 0 14px">
+    <g stroke="#30363d" stroke-width="1.5" fill="#161b22">
+      <rect x="10" y="40" width="200" height="90" rx="6"/><rect x="220" y="40" width="200" height="90" rx="6"/>
+      <rect x="430" y="40" width="200" height="90" rx="6"/><rect x="640" y="40" width="200" height="90" rx="6" fill="#12301c"/>
+      <rect x="850" y="40" width="200" height="90" rx="6" fill="#10253f"/>
+    </g>
+    <g font-size="14" text-anchor="middle">
+      <text x="110" y="82">page 0</text><text x="110" y="104" style="fill:#8b949e" font-size="12">oldest</text>
+      <text x="320" y="82">page 1</text><text x="530" y="82">page 2</text>
+      <text x="740" y="82" style="fill:#3fb950">page N-1</text><text x="740" y="104" style="fill:#8b949e" font-size="12">scrollback tail</text>
+      <text x="950" y="82" style="fill:#58a6ff">ACTIVE</text><text x="950" y="104" style="fill:#8b949e" font-size="12">visible screen</text>
+      <text x="530" y="170" style="fill:#8b949e" font-size="13">ring of fixed-size pages (e.g. 64 KiB, ~8k cells) · drop oldest page when over budget</text>
+    </g>
+  </svg>
+  <div class="cols">
+    <div class="col card good"><h3>Properties</h3>
+      <ul>
+        <li>Allocation = a handful of page-sized slabs, not <i>N</i> rows</li>
+        <li>Memory budget is exact: <code>pages × 64 KiB</code></li>
+        <li>No garbage collector, no pause</li>
+        <li>Cheap scroll: advance a pointer, don't move cells</li>
+      </ul></div>
+    <div class="col card"><h3>Rough sizing</h3>
+      <p style="font-size:18px">10,000 lines × 80 cols × 8 B ≈ <b>6.4 MB</b>, contiguous. Rows that are blank can be stored as a length-0 marker to shrink further.</p>
+      <p style="font-size:16px;color:var(--dim);margin-top:8px">Ghostty reports shrinking an empty terminal from 128 KiB to 16 KiB in 1.4 using the same idea.</p></div>
+  </div>
+</section>
+
+<!-- 8 -->
+<section class="slide">
+  <div class="kick">07 · SIMD parsing</div>
+  <h2>Skip the state machine for plain text</h2>
+  <p class="sub">A terminal stream is mostly printable bytes with sparse control sequences.</p>
+  <div class="cols">
+    <div class="col card"><h3>Fast path (per 16-byte chunk)</h3>
+<pre style="font-family:var(--mono);font-size:15px;line-height:1.55;color:#c9d1d9">loop {
+  // NEON on ARM64, SSE2/AVX2 on x86
+  mask = (chunk &lt; 0x20) | (chunk == 0x7F) | (chunk &gt;= 0x80)
+  if mask == 0 {
+     // 16 plain ASCII bytes
+     grid.write_ascii_run(chunk);   // bulk copy
+     continue;
+  }
+  n = trailing_zeros(mask);
+  grid.write_ascii_run(chunk[..n]);
+  state_machine.feed(byte_at(n)); // ESC, \n, \r, UTF-8…
+}</pre></div>
+    <div class="col">
+      <div class="card good" style="margin-bottom:14px"><h3>Why it helps</h3>
+        <ul><li>One compare for 16 bytes vs 16 table lookups</li>
+        <li>No branch per byte in the common case</li>
+        <li>UTF-8 runs validated and decoded in bulk (<code>simdutf</code>-style)</li></ul></div>
+      <div class="card warnc"><h3>Reference point</h3>
+        <p style="font-size:17px">Ghostty reports a <b>7.3×</b> ASCII-throughput gain from SIMD on an M3 Max. Phone cores are narrower, so expect less. <span class="tag h">HYPOTHESIS</span></p></div>
+    </div>
+  </div>
+  <p class="note">Portable path via <code>std::simd</code>/<code>core::arch</code> with runtime dispatch; a scalar fallback is kept as the correctness oracle in tests.</p>
+</section>
+
+<!-- 9 -->
+<section class="slide">
+  <div class="kick">08 · ECS?</div>
+  <h2>ECS: use it where it fits, not in the grid</h2>
+  <p class="sub">You asked about ECS. Recommendation: <b>data-oriented everywhere, ECS only for the session layer.</b></p>
+  <div class="cols">
+    <div class="col card bad"><h3>Why not ECS for cells</h3>
+      <ul>
+        <li>Cells are <b>homogeneous and dense</b>: every cell has the same fields. ECS shines with heterogeneous, sparse components.</li>
+        <li>Archetype/sparse-set lookups add indirection to the one loop that must be a straight memcpy.</li>
+        <li>Rows must be contiguous and positional. Entities have no spatial order.</li>
+      </ul></div>
+    <div class="col card good"><h3>Where ECS-style helps</h3>
+      <ul>
+        <li><b>Sessions / panes / tabs</b> as entities with components: <code>Pty</code>, <code>Screen</code>, <code>Title</code>, <code>Selection</code>, <code>Bell</code>, <code>Viewport</code></li>
+        <li>Systems: <i>poll PTYs</i>, <i>collect dirty screens</i>, <i>schedule renders</i>: loops over component arrays</li>
+        <li>Makes split panes, many tmux-like sessions, and background sessions cheap and uniform</li>
+      </ul></div>
+  </div>
+  <p class="note">The cell grid uses SoA/AoS chosen by access pattern. Cells are AoS (8 B struct) because parse and render both touch whole cells together. Style tables are SoA.</p>
+</section>
+
+<!-- 10 -->
+<section class="slide">
+  <div class="kick">09 · concurrency</div>
+  <h2>Hand-off without stalls</h2>
+  <div class="cols">
+    <div class="col card"><h3>Generation counters</h3>
+      <ul>
+        <li>Every row has a <code>u32 gen</code>. Writer bumps it on change.</li>
+        <li>Renderer keeps <code>last_seen[row]</code>; dirty = <code>gen != last_seen</code></li>
+        <li>No per-cell dirty tracking, one cache-friendly array</li>
+      </ul></div>
+    <div class="col card"><h3>Short critical section</h3>
+      <ul>
+        <li>Lock → <code>memcpy</code> dirty rows to a staging buffer → unlock</li>
+        <li>Cost scales with <i>changed</i> rows, not screen size</li>
+        <li>Parser batches: take lock once per read buffer, not per byte</li>
+      </ul></div>
+    <div class="col card"><h3>Back-pressure</h3>
+      <ul>
+        <li>Render at most once per vsync even if 100 MB/s arrives</li>
+        <li>Parser never waits for a frame</li>
+        <li>Idle = no wakeups (battery)</li>
+      </ul></div>
+  </div>
+  <p class="note">Ghostty 1.4: renderer lock time cut 2.7–11× and PTY drain split from parse for +25–55% throughput. Same family of ideas.</p>
+</section>
+
+<!-- 11 -->
+<section class="slide">
+  <div class="kick">10 · rendering</div>
+  <h2>One draw call per frame</h2>
+  <div class="cols">
+    <div class="col card"><h3>Pipeline</h3>
+      <ul>
+        <li><b>Glyph atlas</b>: shape + rasterize once (<code>swash</code>), cache by (font, glyph, size)</li>
+        <li><b>Instance buffer</b>: per cell <code>{glyph_uv, fg, bg, col, row}</code>, built from the 8 B cells</li>
+        <li>Vertex shader expands instance → quad; fragment samples atlas</li>
+        <li>Backgrounds, cursor, selection folded into the same pass</li>
+        <li>Only dirty rows are re-uploaded (<code>glBufferSubData</code> / <code>wgpu::Queue::write_buffer</code>)</li>
+      </ul></div>
+    <div class="col card"><h3>vs Canvas text</h3>
+      <ul>
+        <li>No per-frame text shaping or layout</li>
+        <li>No per-run draw calls</li>
+        <li>CPU cost: roughly proportional to dirty cells</li>
+        <li>GPU cost: constant and tiny for a terminal</li>
+        <li>Frame stays off the UI thread: touch stays responsive</li>
+      </ul>
+      <p style="margin-top:10px;font-size:17px;color:var(--dim)">Fallback: GLES 3.0 path for older devices; Vulkan via <code>wgpu</code> where available.</p></div>
+  </div>
+  <p class="note">Risk: ligatures, emoji, and non-Latin shaping need a shaping pass for clusters. Plan: monospace fast path + shaping only for flagged cells.</p>
+</section>
+
+<!-- 12 -->
+<section class="slide">
+  <div class="kick">11 · android specifics</div>
+  <h2>Where phones differ from desktops</h2>
+  <div class="cols">
+    <div class="col card"><h3>Power &amp; thermals</h3>
+      <ul>
+        <li>Zero frames when idle; coalesce output bursts</li>
+        <li>Thread priorities: I/O on a big core during bursts, render on a little core</li>
+        <li>SIMD wins are also energy wins: fewer instructions per byte</li>
+      </ul></div>
+    <div class="col card"><h3>JNI &amp; IME</h3>
+      <ul>
+        <li>Kotlin shell owns only lifecycle, IME, touch</li>
+        <li>Surface handed to Rust once; no per-frame JNI</li>
+        <li>IME composition buffer is its own small module; keyboard resize shouldn't trigger full re-layout or scroll jump</li>
+      </ul></div>
+    <div class="col card warnc"><h3>Unchanged by us</h3>
+      <ul>
+        <li>Phantom process killer (Android 12+)</li>
+        <li>W^X / targetSdk 28 constraint for exec from app data</li>
+        <li>We should document workarounds, not promise fixes</li>
+      </ul></div>
+  </div>
+</section>
+
+<!-- 13 -->
+<section class="slide">
+  <div class="kick">12 · expected vs Termux</div>
+  <h2>Why it should be better — and how we'll prove it</h2>
+  <table>
+    <tr><th>Concern</th><th>Termux today (to verify)</th><th>termux-rs design</th><th>Proof</th></tr>
+    <tr><td>Throughput</td><td class="b">byte-at-a-time parse in Java on UI thread</td><td class="g">SIMD runs, own thread</td><td><code>cat bigfile</code> MB/s</td></tr>
+    <tr><td>Memory</td><td class="b">object per row, GC churn</td><td class="g">slab pages, no GC</td><td>RSS, alloc count</td></tr>
+    <tr><td>Frame time</td><td class="b">Canvas text on UI thread</td><td class="g">instanced GPU draw</td><td>frame-time p99</td></tr>
+    <tr><td>Input latency</td><td class="b">shares thread with parse</td><td class="g">UI thread free</td><td>key → pixel (high-speed cam / Perfetto)</td></tr>
+    <tr><td>Battery</td><td class="b">redraw coarse</td><td class="g">dirty-row only, idle=0</td><td>mAh over scripted run</td></tr>
+    <tr><td>Keyboard jank</td><td class="b">relayout + rescroll</td><td class="g">decoupled viewport</td><td>manual + frame trace</td></tr>
+  </table>
+  <p class="note">Every row above is a <b>hypothesis</b> until M0's harness measures Termux on the same device. If a row doesn't pan out, we change the design, not the story.</p>
+</section>
+
+<!-- 14 -->
+<section class="slide">
+  <div class="kick">13 · crate layout</div>
+  <h2>Modules map to the data flow</h2>
+  <div class="cols">
+    <div class="col card"><h3>Workspace</h3>
+<pre style="font-family:var(--mono);font-size:16px;line-height:1.7">termux-rs/
+├─ crates/
+│  ├─ core      parser · cell · page · screen
+│  ├─ simd      scan kernels + scalar oracle
+│  ├─ pty       fork/exec · winsize · reader
+│  ├─ session   ECS-lite: panes, tabs, systems
+│  ├─ render    atlas · instances · wgpu/GLES
+│  ├─ input     key/mouse/paste encoders
+│  ├─ android   JNI · surface · IME bridge
+│  └─ desktop   winit harness for dev
+├─ bench/       criterion + trace replay
+└─ design/</pre></div>
+    <div class="col card"><h3>Dependency rules</h3>
+      <ul>
+        <li><code>core</code> and <code>simd</code> are <code>no_std</code>-friendly, no I/O, fully testable on desktop</li>
+        <li><code>render</code> consumes plain cell slices; knows nothing about the parser</li>
+        <li>Only <code>android</code> touches JNI</li>
+        <li>Desktop harness gives a fast dev loop and fuzz/bench targets</li>
+      </ul></div>
+  </div>
+</section>
+
+<!-- 15 -->
+<section class="slide">
+  <div class="kick">14 · decisions</div>
+  <h2>Open questions for you</h2>
+  <ul>
+    <li><b>Cell size:</b> 8 B (as shown) vs 16 B with inline fg/bg. 16 B is simpler and roughly 2× the memory; style-ID is leaner but needs table upkeep.</li>
+    <li><b>GPU API:</b> <code>wgpu</code> (portable, heavier) vs raw GLES 3 (smaller, Android-first).</li>
+    <li><b>Session layer:</b> adopt an ECS crate (<code>hecs</code>, <code>bevy_ecs</code>) or hand-roll a 200-line sparse-set?</li>
+    <li><b>Reflow on resize:</b> in scope for v1, or truncate-only first?</li>
+    <li><b>Step 0:</b> do the Termux baseline profile before writing code?</li>
+  </ul>
+  <p class="note" style="margin-top:auto">Recommended answers: 8 B · raw GLES first, <code>wgpu</code> later · hand-rolled sparse set · truncate-only v1 · yes to Step 0.</p>
+</section>
+
+</div>
+<div id="bar"></div><div id="num"></div>
+<script>
+const S=[...document.querySelectorAll('.slide')],st=document.getElementById('stage');
+let i=Math.max(0,Math.min(S.length-1,(+location.hash.slice(1)||1)-1));
+function fit(){const k=Math.min(innerWidth/1280,innerHeight/720);st.style.transform=`translate(-50%,-50%) scale(${k})`}
+function show(n){i=Math.max(0,Math.min(S.length-1,n));S.forEach((s,j)=>s.classList.toggle('on',j===i));
+ bar.style.width=((i+1)/S.length*100)+'%';num.textContent=(i+1)+' / '+S.length;history.replaceState(null,'','#'+(i+1))}
+addEventListener('resize',fit);
+addEventListener('keydown',e=>{
+ if(['ArrowRight','PageDown',' ','Enter'].includes(e.key))show(i+1);
+ else if(['ArrowLeft','PageUp','Backspace'].includes(e.key))show(i-1);
+ else if(e.key==='Home')show(0);else if(e.key==='End')show(S.length-1);
+ else if(e.key==='f'||e.key==='F')document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()});
+addEventListener('click',e=>{if(e.target.closest('a'))return;show(e.clientX>innerWidth/2?i+1:i-1)});
+fit();show(i);
+</script>
+</body>
+</html>
