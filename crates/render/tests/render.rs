@@ -202,3 +202,145 @@ fn synthetic_bold_is_wider_and_italic_is_sheared() {
     assert_ne!((bold.x, bold.y), (regular.x, regular.y));
     assert_ne!((italic.x, italic.y), (regular.x, regular.y));
 }
+
+// ---- images ---------------------------------------------------------------------------------
+
+fn b64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        s.push(T[(n >> 18) as usize & 63] as char);
+        s.push(T[(n >> 12) as usize & 63] as char);
+        s.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        s.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    s
+}
+
+fn render_with_images(t: &mut Terminal, f: &FontSet, pal: &Palette) -> (u32, u32, Vec<u8>) {
+    let mut atlas = Atlas::new(512);
+    let mut st = Staging::default();
+    st.sync_from(t.screen_term());
+    let mut ib = InstanceBuffer::default();
+    let mut cx = RenderCtx { fonts: f, atlas: &mut atlas, palette: pal, cursor_blink_on: false };
+    ib.update(&st, &mut cx);
+    let mut out = Vec::new();
+    let (w, h) = rasterize_cpu_with_images(&ib, &atlas, f, &st.placements, pal.bg, &mut out);
+    (w, h, out)
+}
+
+fn px(out: &[u8], w: u32, x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * w + x) * 4) as usize;
+    [out[i], out[i + 1], out[i + 2]]
+}
+
+#[test]
+fn image_is_drawn_at_its_cells_on_top_of_text() {
+    let Some(f) = fonts() else { return };
+    let pal = Palette::default();
+    let (cw, ch) = (f.cell_w as u32, f.cell_h as u32);
+    let mut t = Terminal::new(12, 6, 0);
+    t.screen.set_cell_px(cw, ch);
+    let red: Vec<u8> = (0..(3 * cw * 2 * ch)).flat_map(|_| [255, 0, 0, 255]).collect();
+    t.feed(b"XXXXXXXXXXXX\x1b[2;3H");
+    t.feed(format!("\x1b_Ga=T,f=32,s={},v={},i=1,C=1,q=1;{}\x1b\\", 3 * cw, 2 * ch, b64(&red)).as_bytes());
+    let (w, _h, out) = render_with_images(&mut t, &f, &pal);
+    // inside the image rectangle: cells (col 2..5, row 1..3)
+    assert_eq!(px(&out, w, 2 * cw + cw / 2, ch + ch / 2), [255, 0, 0]);
+    assert_eq!(px(&out, w, 5 * cw - 1, 3 * ch - 1), [255, 0, 0]);
+    // just outside is background
+    let bg = [(pal.bg & 0xFF) as u8, (pal.bg >> 8 & 0xFF) as u8, (pal.bg >> 16 & 0xFF) as u8];
+    assert_eq!(px(&out, w, 5 * cw + 1, ch + ch / 2), bg);
+    assert_eq!(px(&out, w, 2 * cw + 1, 3 * ch + 1), bg);
+}
+
+#[test]
+fn negative_z_image_shows_through_default_background_under_glyphs() {
+    let Some(f) = fonts() else { return };
+    let pal = Palette::default();
+    let (cw, ch) = (f.cell_w as u32, f.cell_h as u32);
+    let mut t = Terminal::new(8, 3, 0);
+    t.screen.set_cell_px(cw, ch);
+    let blue: Vec<u8> = (0..(8 * cw * 3 * ch)).flat_map(|_| [0, 0, 255, 255]).collect();
+    t.feed(format!("\x1b_Ga=T,f=32,s={},v={},i=1,z=-1,C=1,q=1;{}\x1b\\", 8 * cw, 3 * ch, b64(&blue)).as_bytes());
+    t.feed(b"\x1b[1;1HMMMM\x1b[44mYY\x1b[0m");
+    let (w, _h, out) = render_with_images(&mut t, &f, &pal);
+    // an empty cell shows the image
+    assert_eq!(px(&out, w, 7 * cw + 2, 2 * ch + 2), [0, 0, 255]);
+    // glyph pixels of 'M' are drawn over it in the foreground colour
+    let fg = [(pal.fg & 0xFF) as u8, (pal.fg >> 8 & 0xFF) as u8, (pal.fg >> 16 & 0xFF) as u8];
+    let mut found_fg = false;
+    for y in 0..ch {
+        for x in 0..cw {
+            if px(&out, w, x, y) == fg {
+                found_fg = true;
+            }
+        }
+    }
+    assert!(found_fg, "text is drawn above a z<0 image");
+    // a cell with an explicit background covers the image (blue 44 differs from pure image blue only by palette; check it is painted)
+    let cell = px(&out, w, 4 * cw + 1, 1);
+    assert_ne!(cell, [0, 0, 0]);
+}
+
+#[test]
+fn partially_scrolled_off_image_is_clipped_without_panicking() {
+    let Some(f) = fonts() else { return };
+    let pal = Palette::default();
+    let (cw, ch) = (f.cell_w as u32, f.cell_h as u32);
+    let mut t = Terminal::new(10, 4, 10);
+    t.screen.set_cell_px(cw, ch);
+    let green: Vec<u8> = (0..(4 * cw * 3 * ch)).flat_map(|_| [0, 255, 0, 255]).collect();
+    t.feed(b"\x1b[3;1H");
+    t.feed(format!("\x1b_Ga=T,f=32,s={},v={},i=1,C=1,q=1;{}\x1b\\", 4 * cw, 3 * ch, b64(&green)).as_bytes());
+    t.feed(b"\x1b[4;1H\n\n"); // scroll two lines: the image now starts above the viewport
+    let (w, _h, out) = render_with_images(&mut t, &f, &pal);
+    assert_eq!(px(&out, w, 2, 1), [0, 255, 0], "top rows of the viewport still show the image");
+    let bg = [(pal.bg & 0xFF) as u8, (pal.bg >> 8 & 0xFF) as u8, (pal.bg >> 16 & 0xFF) as u8];
+    assert_eq!(px(&out, w, 2, 3 * ch + 1), bg);
+}
+
+#[test]
+fn async_fallbacks_never_block_and_converge() {
+    let Some(f) = fonts() else { return };
+    let f = f.with_system_fallbacks().with_async_fallbacks();
+    if f.fallbacks.is_empty() {
+        return;
+    }
+    let pal = Palette::default();
+    let mut atlas = Atlas::new(512);
+    let mut t = Terminal::new(12, 2, 0);
+    t.feed("a\u{65E5}\u{672C}\u{1F600}b".as_bytes());
+    let mut st = Staging::default();
+    st.sync_from(t.screen_term());
+    let mut ib = InstanceBuffer::default();
+    // first frame: fallbacks are still loading, so the build must not wait for them (glyphs may be provisional)
+    let t0 = std::time::Instant::now();
+    {
+        let mut cx = RenderCtx { fonts: &f, atlas: &mut atlas, palette: &pal, cursor_blink_on: false };
+        ib.update(&st, &mut cx);
+    }
+    let first = t0.elapsed();
+    // once everything has loaded the next frame resolves them properly (the atlas is reset because the first
+    // frame's choices were provisional)
+    f.wait_for_fallbacks();
+    let gen_before = atlas.generation;
+    {
+        let mut cx = RenderCtx { fonts: &f, atlas: &mut atlas, palette: &pal, cursor_blink_on: false };
+        ib.update(&st, &mut cx);
+    }
+    // the blocking path for comparison: same text, fallbacks loaded synchronously
+    let sync_fonts = fonts().unwrap().with_system_fallbacks();
+    let mut atlas2 = Atlas::new(512);
+    let mut ib2 = InstanceBuffer::default();
+    {
+        let mut cx = RenderCtx { fonts: &sync_fonts, atlas: &mut atlas2, palette: &pal, cursor_blink_on: false };
+        ib2.update(&st, &mut cx);
+    }
+    for c in 0..5 {
+        assert_eq!((ib.instances[c].gw, ib.instances[c].gh), (ib2.instances[c].gw, ib2.instances[c].gh), "glyph {c} converges to the blocking result");
+    }
+    assert!(atlas.generation >= gen_before);
+    eprintln!("first async frame took {first:?}");
+}

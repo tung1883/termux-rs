@@ -9,5 +9,8 @@ termux-core = { path = "../core" }
 termux-session = { path = "../session" }
 fontdue = "0.9"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 png = "0.17"

@@ -214,6 +214,10 @@ pub struct Staging {
     pub palette: Vec<u32>,
     pub palette_gen: u32,
     pub cursor_style: u16,
+    /// images (kitty graphics / sixel) intersecting the viewport, sorted by (z, creation order)
+    pub placements: Vec<termux_core::screen::PlacementView>,
+    /// changes whenever the placement set or any image behind it does
+    pub gfx_gen: u64,
 }
 
 
@@ -251,6 +255,11 @@ impl Staging {
             self.palette_gen = t.screen.palette_gen;
         }
         self.cursor_style = t.screen.cursor_style;
+        // images: cheap when there are none (the common case)
+        if t.screen.has_placements() || !self.placements.is_empty() {
+            t.screen.placement_views(self.top_row, &mut self.placements);
+        }
+        self.gfx_gen = t.screen.graphics_gen();
         self.cursor = t.screen.cur;
         self.modes = t.screen.modes;
         self.is_alt = t.screen.is_alt();

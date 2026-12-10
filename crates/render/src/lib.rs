@@ -3,6 +3,7 @@
 //! as a fallback. The GL backend consumes exactly the same `Instance` buffer.
 
 pub mod boxdraw;
+pub mod images;
 
 use fontdue::{Font, FontSettings};
 use std::collections::HashMap;
@@ -109,7 +110,17 @@ pub struct FontSet {
     /// y offset (px) of the grid's first row from the top of the surface
     pub origin_y: f32,
     /// lazily loaded fallback fonts, tried in order for characters the primary font lacks
-    pub fallbacks: Vec<Fallback>,
+    pub fallbacks: Vec<std::sync::Arc<Fallback>>,
+    /// Load fallback fonts on a background thread instead of on the first glyph that needs them. Parsing a big CJK
+    /// font takes seconds on a phone (measured: one frame took 3 s), and the render thread must never stall for it.
+    pub async_fallbacks: bool,
+    loader_started: std::sync::atomic::AtomicBool,
+    /// bumped every time a fallback finishes loading
+    epoch: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// set when a glyph was resolved while some fallback was still loading (the result may change later)
+    provisional: std::sync::atomic::AtomicBool,
+    /// called (from the loader thread) each time a fallback finishes loading, so the host can schedule a redraw
+    on_loaded: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 pub struct Fallback {
@@ -122,6 +133,13 @@ impl Fallback {
     /// address of the loaded font (diagnostics only)
     pub fn loaded_ptr(&self) -> Option<usize> {
         self.font.get().and_then(|o| o.as_ref()).map(|f| f as *const Font as usize)
+    }
+    /// Non-blocking: the font if it has finished loading (successfully).
+    fn loaded(&self) -> Option<&Font> {
+        self.font.get().and_then(|o| o.as_ref())
+    }
+    fn is_done(&self) -> bool {
+        self.font.get().is_some()
     }
     fn get(&self) -> Option<&Font> {
         self.font
@@ -146,6 +164,11 @@ impl FontSet {
             cell_wf: adv.round().max(1.0),
             origin_y: 0.0,
             fallbacks: Vec::new(),
+            async_fallbacks: false,
+            loader_started: std::sync::atomic::AtomicBool::new(false),
+            epoch: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            provisional: std::sync::atomic::AtomicBool::new(false),
+            on_loaded: None,
             cell_w: adv.round().max(1.0) as u32,
             cell_h: (lm.ascent - lm.descent + lm.line_gap).ceil().max(1.0) as u32,
             ascent: lm.ascent.round() as i32,
@@ -164,7 +187,7 @@ impl FontSet {
         self
     }
     pub fn add_fallback(&mut self, path: &str, collection_index: u32) {
-        self.fallbacks.push(Fallback { path: path.to_string(), collection_index, font: std::sync::OnceLock::new() });
+        self.fallbacks.push(std::sync::Arc::new(Fallback { path: path.to_string(), collection_index, font: std::sync::OnceLock::new() }));
     }
 
     /// Append the fonts found on this system (Android/Linux/Windows) as fallbacks. Nothing is read until a glyph is missing.
@@ -197,14 +220,87 @@ impl FontSet {
         self
     }
 
+    /// Load fallbacks on a background thread (see `async_fallbacks`).
+    pub fn with_async_fallbacks(mut self) -> FontSet {
+        self.async_fallbacks = true;
+        self
+    }
+
+    /// Register a callback run each time a fallback finishes loading (use it to request a redraw).
+    pub fn with_loader_callback(mut self, cb: std::sync::Arc<dyn Fn() + Send + Sync>) -> FontSet {
+        self.on_loaded = Some(cb);
+        self
+    }
+
+    /// Number of fallbacks that have finished loading (changes whenever glyph choices may change).
+    pub fn epoch(&self) -> u32 {
+        self.epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// True once every fallback has finished loading (or failed to).
+    pub fn fallbacks_ready(&self) -> bool {
+        self.fallbacks.iter().all(|f| f.is_done())
+    }
+
+    /// Block until all fallbacks are loaded (tests and tools; the renderer never calls this).
+    pub fn wait_for_fallbacks(&self) {
+        self.start_loader();
+        while !self.fallbacks_ready() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn start_loader(&self) {
+        if self.loader_started.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let fbs = self.fallbacks.clone();
+        let epoch = self.epoch.clone();
+        let cb = self.on_loaded.clone();
+        let _ = std::thread::Builder::new().name("font-loader".into()).spawn(move || {
+            // parsing big fonts is pure background work: let the PTY reader, the render thread and the UI win the CPU
+            #[cfg(unix)]
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            }
+            for fb in fbs {
+                let _ = fb.get();
+                epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                if let Some(cb) = &cb {
+                    cb();
+                }
+            }
+        });
+    }
+
+    /// Was any glyph resolved while fallbacks were still loading since the last call? (clears the flag)
+    pub fn take_provisional(&self) -> bool {
+        self.provisional.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
     /// The font that will draw `ch`: primary (or bold) if it has the glyph, else the first fallback that does.
+    /// With `async_fallbacks`, fallbacks that are still loading are skipped (and the result is flagged provisional).
     pub fn font_for(&self, ch: char, bold: bool) -> &Font {
         let primary = if bold { self.bold.as_ref().unwrap_or(&self.regular) } else { &self.regular };
         if ch.is_ascii() || primary.lookup_glyph_index(ch) != 0 {
             return primary;
         }
         for fb in &self.fallbacks {
-            if let Some(f) = fb.get() {
+            let font = if self.async_fallbacks {
+                match fb.loaded() {
+                    Some(f) => Some(f),
+                    None => {
+                        if !fb.is_done() {
+                            self.start_loader();
+                            self.provisional.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        None
+                    }
+                }
+            } else {
+                fb.get()
+            };
+            if let Some(f) = font {
                 if f.lookup_glyph_index(ch) != 0 {
                     return f;
                 }
@@ -235,7 +331,9 @@ pub struct Atlas {
     pub w: u32,
     pub h: u32,
     pub data: Vec<u8>, // R8 coverage
-    map: HashMap<(char, u8), Glyph>,
+    map: HashMap<(char, u8), Glyph, termux_core::cell::FastBuild>,
+    /// ASCII glyphs by (style variant, char): the hot path, no hashing
+    ascii: Vec<Option<Glyph>>,
     shelf_y: u32,
     shelf_h: u32,
     cur_x: u32,
@@ -244,26 +342,44 @@ pub struct Atlas {
     /// bytes of `data` changed since last `take_dirty`
     pub dirty: bool,
     pub misses: u64,
+    /// some cached glyphs were chosen while fallbacks were still loading
+    provisional: bool,
+    fonts_epoch: u32,
 }
 
 impl Atlas {
     pub fn new(size: u32) -> Atlas {
-        Atlas { w: size, h: size, data: vec![0; (size * size) as usize], map: HashMap::new(), shelf_y: 0, shelf_h: 0, cur_x: 0, generation: 0, dirty: true, misses: 0 }
+        Atlas { w: size, h: size, data: vec![0; (size * size) as usize], map: HashMap::default(), ascii: vec![None; 4 * 128], shelf_y: 0, shelf_h: 0, cur_x: 0, generation: 0, dirty: true, misses: 0, provisional: false, fonts_epoch: 0 }
     }
     fn reset(&mut self) {
         self.data.fill(0);
         self.map.clear();
+        self.ascii.fill(None);
         self.shelf_y = 0;
         self.shelf_h = 0;
         self.cur_x = 0;
         self.generation += 1;
         self.dirty = true;
     }
+    /// Drop glyphs that were picked before all fallback fonts were available, once more fonts have loaded.
+    /// Returns true if the atlas was reset (consumers rebuild every instance, via `generation`).
+    pub fn refresh_for_fonts(&mut self, fonts: &FontSet) -> bool {
+        let epoch = fonts.epoch();
+        if self.provisional && epoch != self.fonts_epoch {
+            self.fonts_epoch = epoch;
+            self.provisional = false;
+            self.reset();
+            return true;
+        }
+        self.fonts_epoch = epoch;
+        false
+    }
+
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.map.len() + self.ascii.iter().filter(|g| g.is_some()).count()
     }
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.len() == 0
     }
 
     /// Shelf-pack a `gw` x `gh` bitmap; returns its top-left. Resets the atlas (bumping `generation`) when full.
@@ -287,7 +403,23 @@ impl Atlas {
         (x, y)
     }
 
+    #[inline]
     pub fn glyph(&mut self, fonts: &FontSet, ch: char, bold: bool, italic: bool) -> Glyph {
+        let variant = bold as u8 | (italic as u8) << 1;
+        if (ch as u32) < 128 {
+            let slot = (variant as usize) << 7 | ch as usize;
+            if let Some(g) = self.ascii[slot] {
+                return g;
+            }
+            let g = self.glyph_slow(fonts, ch, bold, italic);
+            // `glyph_slow` may have reset the atlas (clearing the table): only cache if still valid
+            self.ascii[slot] = Some(g);
+            return g;
+        }
+        self.glyph_slow(fonts, ch, bold, italic)
+    }
+
+    fn glyph_slow(&mut self, fonts: &FontSet, ch: char, bold: bool, italic: bool) -> Glyph {
         let key = (ch, bold as u8 | (italic as u8) << 1);
         if let Some(g) = self.map.get(&key) {
             return *g;
@@ -303,6 +435,9 @@ impl Atlas {
             return g;
         }
         let font = fonts.font_for(ch, bold);
+        if fonts.take_provisional() {
+            self.provisional = true;
+        }
         let (m, mut bitmap) = font.rasterize(ch, fonts.px);
         let (mut gw, gh) = (m.width as u32, m.height as u32);
         let mut extra_left = 0i32;
@@ -434,6 +569,7 @@ impl InstanceBuffer {
     /// Rebuild only rows that changed in `st` (plus cursor rows / all after atlas reset or resize).
     pub fn update(&mut self, st: &Staging, cx: &mut RenderCtx) {
         self.updated_rows.clear();
+        cx.atlas.refresh_for_fonts(cx.fonts);
         let mut full = false;
         if self.cols != st.cols || self.rows != st.rows {
             self.cols = st.cols;
@@ -493,9 +629,14 @@ impl InstanceBuffer {
 
     fn build_row(&mut self, st: &Staging, r: usize, cursor_row: Option<usize>, cx: &mut RenderCtx) {
         let cols = st.cols;
+        let row_cells = &st.cells[r * cols..(r + 1) * cols];
+        let mut last_style: (u16, Style) = (0, st.styles.first().copied().unwrap_or_default());
         for c in 0..cols {
-            let cell = st.cells[r * cols + c];
-            let style = st.styles.get(cell.style as usize).copied().unwrap_or_default();
+            let cell = row_cells[c];
+            if cell.style != last_style.0 {
+                last_style = (cell.style, st.styles.get(cell.style as usize).copied().unwrap_or_default());
+            }
+            let style = last_style.1;
             let is_cursor = cursor_row == Some(r) && st.cursor.col == c && cx.cursor_blink_on;
             let selected = match st.selection {
                 Some((x1, y1, x2, y2)) => {
@@ -589,9 +730,23 @@ fn make_instance(st: &Staging, cell: Cell, style: Style, row: usize, col: usize,
 
 /// Draw instances into an RGBA8 image (width = cols*cell_w, height = rows*cell_h).
 pub fn rasterize_cpu(buf: &InstanceBuffer, atlas: &Atlas, fonts: &FontSet, out: &mut Vec<u8>) -> (u32, u32) {
+    rasterize_cpu_with_images(buf, atlas, fonts, &[], 0, out)
+}
+
+/// Like `rasterize_cpu`, plus image placements: z < 0 images go under the text (default-background cells become
+/// transparent so they show through), z >= 0 images on top. `default_bg` is the palette background.
+pub fn rasterize_cpu_with_images(buf: &InstanceBuffer, atlas: &Atlas, fonts: &FontSet, placements: &[termux_core::screen::PlacementView], default_bg: Rgba, out: &mut Vec<u8>) -> (u32, u32) {
     let (cw, ch) = (fonts.cell_w as i32, fonts.cell_h as i32);
     let (w, h) = (buf.cols as i32 * cw, buf.rows as i32 * ch);
     out.resize((w * h * 4) as usize, 0);
+    let quads = images::image_quads(placements, cw as f32, ch as f32, 0.0);
+    let below = images::has_below_text(&quads);
+    if below {
+        for px in out.chunks_exact_mut(4) {
+            px.copy_from_slice(&default_bg.to_le_bytes());
+        }
+        images::composite_cpu(out, w, h, &quads, true);
+    }
     let put = |out: &mut Vec<u8>, x: i32, y: i32, c: Rgba| {
         if x >= 0 && y >= 0 && x < w && y < h {
             let i = ((y * w + x) * 4) as usize;
@@ -600,6 +755,9 @@ pub fn rasterize_cpu(buf: &InstanceBuffer, atlas: &Atlas, fonts: &FontSet, out: 
     };
     // pass 1: backgrounds (wide head paints 2 cells)
     for ins in &buf.instances {
+        if below && ins.bg == default_bg {
+            continue; // let the image underneath show through
+        }
         let (x0, y0) = (ins.col as i32 * cw, ins.row as i32 * ch);
         let span = if ins.flags & iflags::WIDE != 0 { 2 } else { 1 };
         for y in 0..ch {
@@ -658,6 +816,7 @@ pub fn rasterize_cpu(buf: &InstanceBuffer, atlas: &Atlas, fonts: &FontSet, out: 
             }
         }
     }
+    images::composite_cpu(out, w, h, &quads, false);
     (w as u32, h as u32)
 }
 
