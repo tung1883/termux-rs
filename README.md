@@ -59,10 +59,7 @@ There is no release yet. Build the Rust library and the app, then install it:
 
 ## Documentation
 
-The [documentation](docs/README.md) is arranged by what you need: tutorials to
-learn, how-to guides to get a task done, a reference to look things up, and
-explanations of why it works this way.
-
+- [Guides and reference](docs/README.md): tutorials, how-to guides, reference, explanation.
 - [Plan and status](PLAN.md): what is done, what is not, and why.
 - [Integration](INTEGRATION.md): how the Rust core sits behind Termux's Java API.
 - [Latency](LATENCY.md): where the time between a key and the pixels goes.
