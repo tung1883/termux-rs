@@ -2,11 +2,17 @@
 
 Thank you for helping.
 
+## Where to start
+
+New here? Do the [first tutorial](docs/tutorials/01-build-and-draw.md), then pick
+an issue from the [starter issues](.github/good-first-issues/README.md).
+The [documentation](docs/README.md) has how-to guides for the usual tasks.
+
 ## Reporting a problem with the screen
 
 **Keep the bytes.** Most problems are one program printing something that the
 engine draws wrongly. Record the output (for example with `script`), open an
-issue and give:
+issue with the *Bug* template ([how to](docs/how-to/report-a-bug.md)) and give:
 
 - what you expected and what you saw, with a screenshot if you can;
 - the program and its version;

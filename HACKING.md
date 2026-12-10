@@ -1,5 +1,8 @@
 # Developing termux-rs
 
+This page is a short summary. The [documentation](docs/README.md) has tutorials,
+how-to guides and a reference.
+
 ## What you need
 
 - Rust, stable.

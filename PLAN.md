@@ -21,13 +21,12 @@ All measurements and their caveats: `bench/results/phase0-2-baseline.md`, `bench
 - **Settings**: colors.properties, termux.properties, font.ttf are handled by Termux's unchanged Java code; colour reload is bridged to the Rust palette (verified live). Cursor blink follows `terminal-cursor-blink-rate`.
 - **Reflow**: implemented (wrapped lines re-wrap, cursor tracked, wide chars never split); alternate screen is cleared on resize like most terminals.
 - **Release / signing**: release build and key done (key at `~/.termux-rs/keystore.properties`, not in the repo; arm64 only). The phone still runs the debug-signed fork: switching to the release key forces an uninstall (data loss), so it is the maintainer's call when.
-- **Licence**: MIT OR Apache-2.0 for termux-rs; the Termux fork patch derives from GPLv3 Termux code, so the combined APK is GPLv3 (`termux-fork/README.md`).
+- **Licence**: GPLv3 (`LICENSE`), the same as Termux, whose code the fork patch derives from.
 
 ## Known limits
 no complex-script shaping, no DECDHL/VT52, no kitty unicode placeholders / animation frames, kitty file/shm transmission is refused by default, DECCOLM only resizes when the host asks for it (`take_resize_request` / `deccolm_resize`), selection text joining follows wrapped-line flags only,
 cursor blink variants of DECSCUSR are ignored (blink follows the Termux setting), on-screen latency is bounded by Android's compositor (see LATENCY.md).
 
 ## Open decisions (need the owner)
-1. Commit the work (nothing is committed; the repo was `git init`ed only).
-2. Release signing key and distribution (F-Droid/GitHub), which determines whether current installs can be upgraded in place.
-3. Upstream strategy: maintain the fork vs. propose the facade as a Termux PR.
+1. Where to publish releases (F-Droid or GitHub). The release key exists; moving a phone from the debug-signed build to it needs an uninstall.
+2. Upstream strategy: maintain the fork vs. propose the facade as a Termux PR.

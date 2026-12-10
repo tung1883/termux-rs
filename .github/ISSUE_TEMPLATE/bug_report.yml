@@ -1,0 +1,38 @@
+name: Bug
+description: Something is drawn or behaves wrongly
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The best report has the bytes that broke it. See how to report a bug (`docs/how-to/report-a-bug.md`).
+        Do not attach a recording that holds passwords or personal text.
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect, and what did you see?
+      description: A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: program
+    attributes:
+      label: The program and its version
+      placeholder: "vim 9.1, `ls --color`, a script ..."
+    validations:
+      required: true
+  - type: textarea
+    id: recording
+    attributes:
+      label: The shortest recording that shows it
+      description: Attach the file made with `script`, or paste the escape sequences.
+  - type: input
+    id: device
+    attributes:
+      label: Phone or PC, and Android version
+      placeholder: "Galaxy A22, Android 13"
+  - type: dropdown
+    id: build
+    attributes:
+      label: Where did it happen?
+      options: [On a phone, On a PC (render_file or tests), Both]
