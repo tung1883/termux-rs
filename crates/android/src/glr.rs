@@ -49,6 +49,7 @@ flat in uvec4 v_glyph;
 flat in ivec2 v_off;
 flat in uint v_flags;
 uniform sampler2D u_tex;
+uniform sampler2D u_ctex; // colour glyphs (premultiplied RGBA)
 uniform vec2 u_cell;
 uniform vec4 u_cursor;
 uniform vec4 u_trans; // rgb = default background, a = 1 when default-background cells must be transparent
@@ -58,9 +59,13 @@ void main(){
   vec3 c = v_bg.rgb;
   float cover = clear ? 0.0 : 1.0;
   ivec2 g = ivec2(floor(v_local)) - v_off;
-  if (v_glyph.z != 0u && g.x >= 0 && g.y >= 0 && g.x < int(v_glyph.z) && g.y < int(v_glyph.w)) {
+  if ((v_flags & 512u) == 0u && v_glyph.z != 0u && g.x >= 0 && g.y >= 0 && g.x < int(v_glyph.z) && g.y < int(v_glyph.w)) {
     float a = texelFetch(u_tex, ivec2(v_glyph.xy) + g, 0).r;
     if (clear) { c = v_fg.rgb; cover = max(cover, a); } else { c = mix(c, v_fg.rgb, a); }
+  }
+  if ((v_flags & 512u) != 0u && v_glyph.z != 0u && g.x >= 0 && g.y >= 0 && g.x < int(v_glyph.z) && g.y < int(v_glyph.w)) {
+    vec4 t = texelFetch(u_ctex, ivec2(v_glyph.xy) + g, 0);
+    if (clear) { c = t.a > 0.0 ? t.rgb / t.a : c; cover = max(cover, t.a); } else { c = t.rgb + c * (1.0 - t.a); }
   }
   float y = v_local.y;
   if ((v_flags & 1u) != 0u && y >= u_cell.y - 2.0 && y < u_cell.y - 1.0) { c = v_fg.rgb; cover = 1.0; }
@@ -81,6 +86,7 @@ struct Uniforms {
     cursor: Option<glow::UniformLocation>,
     tex: Option<glow::UniformLocation>,
     trans: Option<glow::UniformLocation>,
+    ctex: Option<glow::UniformLocation>,
 }
 
 pub struct GlRenderer {
@@ -93,9 +99,12 @@ pub struct GlRenderer {
     vbos: [glow::Buffer; RING],
     ring: usize,
     tex: glow::Texture,
+    ctex: glow::Texture,
     uni: Uniforms,
     atlas_gen: u32,
     atlas_len: usize,
+    color_gen: u32,
+    color_len: usize,
     window: usize,
     /// CLOCK_MONOTONIC ns just before eglSwapBuffers in the last draw (latency probe)
     pub swap_start_ns: u64,
@@ -233,6 +242,7 @@ impl GlRenderer {
             };
             let prog = compile(&gl, VS, FS).map_err(cleanup)?;
             let tex = gl.create_texture()?;
+            let ctex = gl.create_texture()?;
             let mut vaos = Vec::new();
             let mut vbos = Vec::new();
             for _ in 0..RING {
@@ -248,6 +258,14 @@ impl GlRenderer {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            // colour glyph atlas on unit 1 (allocated on the first upload)
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(ctex));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            gl.active_texture(glow::TEXTURE0);
             gl.disable(glow::BLEND);
             gl.use_program(Some(prog));
             let uni = Uniforms {
@@ -258,9 +276,11 @@ impl GlRenderer {
                 cursor: gl.get_uniform_location(prog, "u_cursor"),
                 tex: gl.get_uniform_location(prog, "u_tex"),
                 trans: gl.get_uniform_location(prog, "u_trans"),
+                ctex: gl.get_uniform_location(prog, "u_ctex"),
             };
             gl.active_texture(glow::TEXTURE0);
             gl.uniform_1_i32(uni.tex.as_ref(), 0);
+            gl.uniform_1_i32(uni.ctex.as_ref(), 1);
             let mut r = GlRenderer {
                 dpy,
                 surf,
@@ -271,9 +291,12 @@ impl GlRenderer {
                 vbos: [vbos[0], vbos[1], vbos[2]],
                 ring: 0,
                 tex,
+                ctex,
                 uni,
                 atlas_gen: u32::MAX,
                 atlas_len: usize::MAX,
+                color_gen: u32::MAX,
+                color_len: usize::MAX,
                 window,
                 swap_start_ns: 0,
                 stage_ns: [0; 5],
@@ -357,6 +380,27 @@ impl GlRenderer {
             if direct_idx.is_some() {
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
             }
+            if !atlas.cdata.is_empty() {
+                let band = atlas.take_color_dirty();
+                let n = termux_render::COLOR_ATLAS as i32;
+                if self.color_gen != atlas.generation || self.color_len == usize::MAX {
+                    // first use or the atlas was reset: allocate and send everything
+                    gl.active_texture(glow::TEXTURE1);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.ctex));
+                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, n, n, 0, glow::RGBA, glow::UNSIGNED_BYTE, Some(&atlas.cdata));
+                    gl.active_texture(glow::TEXTURE0);
+                    self.color_gen = atlas.generation;
+                    self.color_len = atlas.color_len();
+                } else if let Some((y0, y1)) = band {
+                    // a new emoji: send only the rows that changed
+                    let n4 = (n * 4) as usize;
+                    gl.active_texture(glow::TEXTURE1);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.ctex));
+                    gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, y0 as i32, n, (y1 - y0) as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(&atlas.cdata[y0 as usize * n4..y1 as usize * n4]));
+                    gl.active_texture(glow::TEXTURE0);
+                    self.color_len = atlas.color_len();
+                }
+            }
             let t2 = mono_ns();
             let bg = pal.bg;
             gl.viewport(0, 0, w, h);
@@ -430,6 +474,23 @@ impl GlRenderer {
             gl.flush();
         }
     }
+    /// Forget what is in the atlas texture (a new atlas replaces the old one): the next draw re-uploads it.
+    pub fn invalidate_atlas(&mut self) {
+        self.atlas_gen = u32::MAX;
+        self.atlas_len = usize::MAX;
+        self.color_gen = u32::MAX;
+    }
+
+    /// The ANativeWindow this renderer draws into.
+    pub fn window(&self) -> usize {
+        self.window
+    }
+
+    /// True when drawing through the direct swapchain (that path owns the window and cannot be re-targeted).
+    pub fn is_direct(&self) -> bool {
+        self.direct.is_some()
+    }
+
     pub fn last_error(&self) -> u32 {
         unsafe { self.gl.get_error() }
     }
